@@ -33,6 +33,14 @@ test("Codex 写者锁由适配层探测，迟到事件保留凭据，旧版无�
   fs.unlinkSync(lock);
   writeState(event, options, 1001);
   assert.equal(JSON.parse(fs.readFileSync(state)).live_lock, lock);
+  const previous = JSON.parse(fs.readFileSync(state));
+  previous.live_owners = path.join(options.stateDir, ".owners", "session.json");
+  previous.live_lock = path.join(options.stateDir, ".clients", "terminal.lock");
+  fs.writeFileSync(state, JSON.stringify(previous));
+  writeState(event, options, 1002);
+  const migrated = JSON.parse(fs.readFileSync(state));
+  assert.equal(migrated.live_owners, undefined);
+  assert.equal(migrated.live_lock, undefined);
   assert.equal(liveLock({ ...event, source: "claude" }), undefined);
 });
 
@@ -190,7 +198,6 @@ test("Rust 与 Node 对同一批夹具落盘一致", { skip: !binary }, (t) => {
     if (c.expected) {
       const record = JSON.parse(fs.readFileSync(file, "utf8"));
       const expected = decide(normalizeHook(c.input, c.client), record.ts);
-      if (c.client === "codex") expected.live_owners = path.join(dir, ".owners", expected.session_id + ".json");
       assert.deepEqual({ ...record, title: "", turn_id: record.turn_id || "" }, { ...expected, turn_id: expected.turn_id || "" }, c.name);
       fs.unlinkSync(file);
     } else assert.equal(fs.existsSync(file), false, c.name);

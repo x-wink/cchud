@@ -88,15 +88,18 @@ pub fn run(input: &Event, dir: &Path, now_ms: u64) {
             let _ = pet_state::remove(&path);
         }
         Action::Write(mut record) => {
-            record.live_owners = crate::owner::registry_path(input, dir);
-            record.live_lock =
-                crate::owner::legacy_lock(input, dir).unwrap_or_else(|| input.live_lock());
+            record.live_lock = input.live_lock();
             // 关闭时迟到的异步事件可能已看不到锁文件,保留此前的凭据让读方识别结束。
             if record.live_lock.is_empty()
                 && let Ok(bytes) = std::fs::read(&path)
                 && let Ok(previous) = serde_json::from_slice::<Record>(&bytes)
                 && previous.source == record.source
                 && previous.transcript == record.transcript
+                && (previous.live_owners.is_empty()
+                    || Path::new(&previous.live_lock)
+                        .parent()
+                        .and_then(Path::file_name)
+                        .is_some_and(|name| name == "thread-writer-locks"))
             {
                 record.live_lock = previous.live_lock;
             }

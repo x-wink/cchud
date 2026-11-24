@@ -125,7 +125,7 @@ pub struct Event {
     pub transcript: String,
     pub message: String,
     pub project: String,
-    pub(crate) client: Client,
+    client: Client,
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -316,11 +316,20 @@ mod tests {
         std::fs::remove_file(lock).unwrap();
         crate::hook::run(&event, &states, 1001);
         let late: pet_state::Record =
-            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(
             late.live_lock, record.live_lock,
             "锁已删掉的迟到事件仍可判结束"
         );
+        let mut previous = late;
+        previous.live_owners = states.join(".owners/session.json").display().to_string();
+        previous.live_lock = states.join(".clients/terminal.lock").display().to_string();
+        std::fs::write(&path, serde_json::to_vec(&previous).unwrap()).unwrap();
+        crate::hook::run(&event, &states, 1002);
+        let migrated: pet_state::Record =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(migrated.live_owners.is_empty());
+        assert!(migrated.live_lock.is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
 
