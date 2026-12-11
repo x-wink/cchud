@@ -3,7 +3,7 @@ const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
 const { loadConfig } = require("./config");
-const { normalizeHook, hookClient, hookArgs } = require("./hook-adapter");
+const { normalizeHook, hookClient, hookArgs, hookReply } = require("./hook-adapter");
 const { writeState } = require("./hook-state");
 const client = hookClient();
 const now = Date.now();
@@ -29,30 +29,47 @@ let s = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (d) => (s += d));
 process.stdin.on("end", () => {
-  try {
-    if (!normalizeHook(JSON.parse(s || "{}"), client)) return;
-  } catch { return; }
+  let parsed;
+  try { parsed = JSON.parse(s || "{}"); } catch {}
+  const reply = hookReply(parsed, client);
+  const finish = () => { if (reply) process.stdout.write(reply + "\n"); };
+  if (!parsed || !normalizeHook(parsed, client)) {
+    finish();
+    return;
+  }
   const petHook = findPetHook();
   if (petHook) {
-    // 起不来（权限、损坏）就退回自己写，不让状态源因此失声
-    // 状态目录按 cchud 自己的配置口径算好再交给 pet-hook:它只认 CCHUD_STATE_DIR 与 ~/.cchud.json,
-    // 认不得 --state-dir、$CCHUD_CONFIG 与脚本旁的 cchud.config.json,不传的话两边会写读不同的目录
+    // 起不来（权限、损坏）或旧二进制不认新客户端就退回自己写，不让状态源因此失声
+    // 状态目录按 cchud 自己的配置口径算好再交给 pet-hook:它只认 CCHUD_STATE_DIR 与 ~/.cchud.json
     const env = { ...process.env, CCHUD_STATE_DIR: loadConfig().stateDir };
     const child = spawn(petHook, hookArgs(client), { stdio: ["pipe", "ignore", "ignore"], env });
-    child.on("error", () => writeOwn());
+    let settled = false;
+    const fallback = () => {
+      if (settled) return;
+      settled = true;
+      writeOwn(parsed);
+      finish();
+    };
+    child.on("error", fallback);
     child.on("exit", (code) => {
-      if (code !== 0) writeOwn();
+      if (code !== 0) {
+        fallback();
+      } else if (!settled) {
+        settled = true;
+        finish();
+      }
     });
     child.stdin.on("error", () => {});
     child.stdin.end(s);
     return;
   }
-  writeOwn();
+  writeOwn(parsed);
+  finish();
 });
 
-function writeOwn() {
+function writeOwn(parsed) {
   try {
-    const event = normalizeHook(JSON.parse(s || "{}"), client);
+    const event = normalizeHook(parsed, client);
     if (event) writeState(event, loadConfig(), now);
   } catch {}
 }

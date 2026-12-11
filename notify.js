@@ -1,5 +1,5 @@
 const { loadConfig } = require("./config");
-const { normalizeHook, hookClient, identity } = require("./hook-adapter");
+const { normalizeHook, hookClient, hookReply, identity } = require("./hook-adapter");
 const { titleFor } = require("./hook-state");
 const { spawn } = require("child_process");
 
@@ -70,12 +70,17 @@ if (require.main === module) {
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (data) => input += data);
   process.stdin.on("end", () => {
+    const client = hookClient();
+    let parsed;
+    try { parsed = JSON.parse(input || "{}"); } catch {}
+    const reply = hookReply(parsed, client);
     try {
       const cfg = loadConfig();
-      const event = normalizeHook(JSON.parse(input || "{}"), hookClient());
+      const event = normalizeHook(parsed, client);
       const notice = notificationFor(event, cfg);
       if (notice) sendNotification(notice, cfg);
     } catch {}
+    if (reply) process.stdout.write(reply + "\n");
   });
 }
 

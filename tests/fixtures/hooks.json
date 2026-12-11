@@ -449,5 +449,293 @@
       "hook_event_name": "Stop"
     },
     "expected": null
+  },
+  {
+    "name": "Antigravity 启动",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "cwd": "",
+      "workspacePaths": ["/workspace/demo"],
+      "hookEventName": "SessionStart"
+    },
+    "expected": {
+      "state": "idle",
+      "event": "SessionStart"
+    }
+  },
+  {
+    "name": "Antigravity 首轮调用",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "executionId": "exec-1",
+      "invocationNum": 0,
+      "hookEventName": "PreInvocation"
+    },
+    "expected": {
+      "state": "think",
+      "event": "UserPromptSubmit",
+      "turn_id": "exec-1"
+    }
+  },
+  {
+    "name": "Antigravity 后续步调用清批次",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "executionId": "exec-1",
+      "invocationNum": 2,
+      "hookEventName": "PreInvocation"
+    },
+    "expected": {
+      "state": "think",
+      "event": "PostToolBatch"
+    }
+  },
+  {
+    "name": "Antigravity 命令",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "hookEventName": "PreToolUse",
+      "toolCall": {
+        "id": "call-1",
+        "name": "run_command",
+        "args": {
+          "CommandLine": "cargo test"
+        }
+      }
+    },
+    "expected": {
+      "state": "bash",
+      "event": "PreToolUse",
+      "tool": "run_command"
+    }
+  },
+  {
+    "name": "Antigravity 读取",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "hookEventName": "PreToolUse",
+      "toolCall": {
+        "id": "call-2",
+        "name": "read_file",
+        "args": {}
+      }
+    },
+    "expected": {
+      "state": "read",
+      "event": "PreToolUse"
+    }
+  },
+  {
+    "name": "Antigravity 联网搜索",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "hookEventName": "PreToolUse",
+      "toolCall": {
+        "id": "call-3",
+        "name": "search_web",
+        "args": {}
+      }
+    },
+    "expected": {
+      "state": "web",
+      "event": "PreToolUse"
+    }
+  },
+  {
+    "name": "Antigravity 浏览器操作",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "hookEventName": "PreToolUse",
+      "toolCall": {
+        "id": "call-4",
+        "name": "browser_click",
+        "args": {}
+      }
+    },
+    "expected": {
+      "state": "web",
+      "event": "PreToolUse"
+    }
+  },
+  {
+    "name": "Antigravity 编辑",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "hookEventName": "PreToolUse",
+      "toolCall": {
+        "id": "call-5",
+        "name": "edit_file",
+        "args": {}
+      }
+    },
+    "expected": {
+      "state": "edit",
+      "event": "PreToolUse"
+    }
+  },
+  {
+    "name": "Antigravity 提问等待输入",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "hookEventName": "PreToolUse",
+      "toolCall": {
+        "id": "call-6",
+        "name": "ask_question",
+        "args": {
+          "questions": [
+            {
+              "question": "要推送当前仓库吗？"
+            }
+          ]
+        }
+      }
+    },
+    "expected": {
+      "state": "wait",
+      "event": "Notification",
+      "say": "要推送当前仓库吗？"
+    }
+  },
+  {
+    "name": "Antigravity 提问缺省文案",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "hookEventName": "PreToolUse",
+      "toolCall": {
+        "id": "call-7",
+        "name": "ask_question",
+        "args": {
+          "questions": []
+        }
+      }
+    },
+    "expected": {
+      "state": "wait",
+      "event": "Notification",
+      "say": "需要你处理"
+    }
+  },
+  {
+    "name": "Antigravity 工具结束",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "hookEventName": "PostToolUse",
+      "toolCall": {
+        "id": "call-1",
+        "name": "run_command"
+      }
+    },
+    "expected": {
+      "state": "think",
+      "event": "PostToolUse"
+    }
+  },
+  {
+    "name": "Antigravity 后台仍在忙不报答完",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "hookEventName": "Stop",
+      "terminationReason": "STOP_HOOK_NORMAL",
+      "fullyIdle": false
+    },
+    "expected": {
+      "state": "think",
+      "event": "PostToolBatch",
+      "say": ""
+    }
+  },
+  {
+    "name": "Antigravity 用户取消不报答完",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "hookEventName": "Stop",
+      "terminationReason": "USER_CANCELED",
+      "fullyIdle": true
+    },
+    "expected": {
+      "state": "idle",
+      "event": "Interrupt",
+      "say": ""
+    }
+  },
+  {
+    "name": "Antigravity 执行出错不报答完",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "hookEventName": "Stop",
+      "terminationReason": "ERROR",
+      "fullyIdle": true
+    },
+    "expected": {
+      "state": "idle",
+      "event": "Interrupt",
+      "say": ""
+    }
+  },
+  {
+    "name": "Antigravity 答完",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "hookEventName": "Stop",
+      "terminationReason": "STOP_HOOK_NORMAL",
+      "fullyIdle": true
+    },
+    "expected": {
+      "state": "idle",
+      "event": "Stop",
+      "say": "答完了"
+    }
+  },
+  {
+    "name": "Antigravity 子代理忽略",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "child-session",
+      "parentConversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "hookEventName": "Stop",
+      "fullyIdle": true
+    },
+    "expected": null
+  },
+  {
+    "name": "Antigravity 不接 Claude 通知",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "hookEventName": "Notification",
+      "notification_type": "permission_prompt"
+    },
+    "expected": null
   }
 ]

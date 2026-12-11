@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { normalizeHook, identity, hookClient, liveLock } = require("../hook-adapter");
+const { normalizeHook, identity, hookClient, hookReply, liveLock } = require("../hook-adapter");
 const { decide, writeState, titleFor } = require("../hook-state");
 const { notificationFor } = require("../notify");
 const { loadConfig } = require("../config");
@@ -42,6 +42,20 @@ test("Codex 写者锁由适配层探测，迟到事件保留凭据，旧版无�
   assert.equal(migrated.live_owners, undefined);
   assert.equal(migrated.live_lock, undefined);
   assert.equal(liveLock({ ...event, source: "claude" }), undefined);
+
+  const agyTranscript = path.join(root, "antigravity-cli", "brain", "conv-agy", ".system_generated", "logs", "transcript.jsonl");
+  const agyLock = path.join(root, "antigravity-cli", "presence", "conv-agy.lock");
+  const agyEvent = normalizeHook({ hookEventName: "PreToolUse", conversationId: "conv-agy", transcriptPath: agyTranscript, toolCall: { id: "c1", name: "run_command" } }, "antigravity");
+  assert.equal(liveLock(agyEvent), undefined);
+  fs.mkdirSync(path.dirname(agyLock), { recursive: true });
+  fs.writeFileSync(agyLock, "");
+  assert.equal(liveLock(agyEvent), agyLock);
+  writeState(agyEvent, options, 2000);
+  const agyState = path.join(options.stateDir, "conv-agy.json");
+  assert.equal(JSON.parse(fs.readFileSync(agyState)).live_lock, agyLock);
+  fs.unlinkSync(agyLock);
+  writeState(agyEvent, options, 2001);
+  assert.equal(JSON.parse(fs.readFileSync(agyState)).live_lock, agyLock);
 });
 
 for (const c of cases) test(c.name, () => {
@@ -54,26 +68,38 @@ for (const c of cases) test(c.name, () => {
   const record = decide(event, 1000);
   for (const [key, value] of Object.entries(c.expected)) assert.equal(record[key], value, key);
   assert.equal(record.source, c.client);
-  assert.equal(record.source_event, c.input.hook_event_name);
-  assert.equal(record.session_id, c.input.session_id);
+  assert.equal(record.source_event, c.input.hook_event_name || c.input.hookEventName);
+  assert.equal(record.session_id, c.input.session_id || c.input.conversationId);
   const notice = notificationFor(event, cfg);
-  assert.equal(Boolean(notice), c.input.hook_event_name === "Stop" || c.expected.state === "wait");
-  if (notice && c.expected.state === "wait") assert.equal(notice.body, c.input.message || c.input.tool_input?.description || cfg.needBody);
+  assert.equal(Boolean(notice), event.kind === "done" || c.expected.state === "wait");
+  if (notice && c.expected.state === "wait") {
+    const expectedBody = c.input.message
+      || c.input.tool_input?.description
+      || c.input.toolCall?.args?.questions?.[0]?.question
+      || cfg.needBody;
+    assert.equal(notice.body, expectedBody);
+  }
 });
 
 test("两端采用同一个会话身份出口且不串读 Claude 登记", (t) => {
   const dir = temporary(t);
   fs.writeFileSync(path.join(dir, "123.json"), JSON.stringify({ sessionId: "same-id", name: "Claude 会话", messagingSocketPath: "/tmp/socket" }));
   fs.writeFileSync(path.join(dir, "broken.json"), "不是 JSON");
-  const event = (client) => normalizeHook({ hook_event_name: "Stop", session_id: "same-id" }, client);
+  const event = (client) => normalizeHook({ hook_event_name: "Stop", hookEventName: "Stop", session_id: "same-id", conversationId: "same-id" }, client);
   const options = { ...cfg, sessionsDir: dir, sessionName: true, sessionRef: true };
   assert.equal(identity(event("claude"), options).name, "Claude 会话");
   assert.equal(identity(event("claude"), options).ref.length, 6);
   assert.equal(identity(event("codex"), options).name, "Codex #same-id");
   assert.equal(identity(event("codex"), options).ref, undefined);
+  assert.equal(identity(event("antigravity"), options).name, "AGY #same-id");
+  assert.equal(identity(event("antigravity"), options).ref, undefined);
   assert.equal(identity(event("claude"), { ...options, sessionName: false }).name, "");
   assert.equal(hookClient([]), "claude");
   assert.equal(hookClient(["--client", "codex"]), "codex");
+  assert.equal(hookClient(["--client", "antigravity"]), "antigravity");
+  assert.equal(hookReply({ hookEventName: "PreToolUse" }, "antigravity"), '{"decision":"allow"}');
+  assert.equal(hookReply({ hookEventName: "Stop" }, "antigravity"), "{}");
+  assert.equal(hookReply({ hook_event_name: "PreToolUse" }, "codex"), undefined);
   assert.equal(normalizeHook({}, hookClient(["--client"])), undefined);
   assert.equal(titleFor("ox", "oxforge-3"), "ox / oxforge-3");
   assert.equal(titleFor("xwink-console", "xwink-console-7a"), "xwink-consol…");
@@ -129,6 +155,17 @@ test("Node 入口在旧二进制拒绝 Codex 参数时回退且保持静默", (t
   const record = JSON.parse(fs.readFileSync(path.join(dir, "fallback.json"), "utf8"));
   assert.equal(record.state, "edit");
   assert.equal(record.source, "codex");
+
+  const agy = spawnSync(process.execPath, [path.resolve(__dirname, "../state.js"), "--client", "antigravity"], {
+    input: JSON.stringify({ hookEventName: "PreToolUse", conversationId: "agy-fallback", workspacePaths: ["/work/oxforge"], toolCall: { id: "c1", name: "run_command" } }),
+    env: { ...process.env, PET_HOOK: process.execPath, CCHUD_STATE_DIR: dir }, encoding: "utf8",
+  });
+  assert.equal(agy.status, 0, agy.stderr);
+  assert.equal(agy.stdout, '{"decision":"allow"}\n');
+  assert.equal(agy.stderr, "");
+  const agyRecord = JSON.parse(fs.readFileSync(path.join(dir, "agy-fallback.json"), "utf8"));
+  assert.equal(agyRecord.state, "bash");
+  assert.equal(agyRecord.source, "antigravity");
 });
 
 test("损坏与未知输入不会触发通知或产生状态", (t) => {
@@ -141,16 +178,23 @@ test("损坏与未知输入不会触发通知或产生状态", (t) => {
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stdout, "");
       assert.equal(result.stderr, "");
+
+      const agy = spawnSync(process.execPath, [path.resolve(__dirname, "..", script), "--client", "antigravity"], {
+        input, encoding: "utf8", env: { ...process.env, CCHUD_STATE_DIR: dir },
+      });
+      assert.equal(agy.status, 0, agy.stderr);
+      assert.equal(agy.stdout, "{}\n");
+      assert.equal(agy.stderr, "");
     }
   }
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 
 const binary = process.env.CCHUD_TEST_PET_HOOK;
-test("安装命令隔离两端配置,支持预览、备份、幂等与卸载", { skip: !binary }, (t) => {
+test("安装命令隔离三端配置,支持预览、备份、幂等与卸载", { skip: !binary }, (t) => {
   const dir = temporary(t);
-  const claude = path.join(dir, "claude"), codex = path.join(dir, "codex");
-  const env = { ...process.env, CLAUDE_CONFIG_DIR: claude, CODEX_HOME: codex };
+  const claude = path.join(dir, "claude"), codex = path.join(dir, "codex"), agy = path.join(dir, "gemini-config");
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: claude, CODEX_HOME: codex, GEMINI_CONFIG_DIR: agy };
   const run = (args) => {
     const result = spawnSync(binary, ["setup", ...args], { env, encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
@@ -159,11 +203,16 @@ test("安装命令隔离两端配置,支持预览、备份、幂等与卸载", {
   run(["--client", "all", "--dry-run"]);
   assert.equal(fs.existsSync(claude), false);
   assert.equal(fs.existsSync(codex), false);
+  assert.equal(fs.existsSync(agy), false);
   assert.match(run(["--client", "all"]), /\/hooks/);
-  const cp = path.join(claude, "settings.json"), xp = path.join(codex, "hooks.json");
-  const c = JSON.parse(fs.readFileSync(cp)), x = JSON.parse(fs.readFileSync(xp));
+  const cp = path.join(claude, "settings.json"), xp = path.join(codex, "hooks.json"), ap = path.join(agy, "hooks.json");
+  const c = JSON.parse(fs.readFileSync(cp)), x = JSON.parse(fs.readFileSync(xp)), a = JSON.parse(fs.readFileSync(ap));
   assert.equal(Object.keys(c.hooks).length, 9);
   assert.equal(Object.keys(x.hooks).length, 8);
+  assert.equal(Object.keys(a["pet-hook"]).length, 5);
+  assert.match(a["pet-hook"].SessionStart[0].command, /--client antigravity$/);
+  assert.equal(a["pet-hook"].PreToolUse[0].matcher, "*");
+  assert.match(a["pet-hook"].PreToolUse[0].hooks[0].command, /--client antigravity$/);
   assert.equal(x.hooks.Notification, undefined);
   assert.equal(x.hooks.SessionEnd[0].hooks[0].async, false);
   assert.match(x.hooks.Stop[0].hooks[0].command, /--client codex$/);
@@ -171,6 +220,9 @@ test("安装命令隔离两端配置,支持预览、备份、幂等与卸载", {
   const before = fs.readFileSync(xp, "utf8");
   assert.match(run(["--client", "codex"]), /无需改动/);
   assert.equal(fs.readFileSync(xp, "utf8"), before);
+  assert.match(run(["--client", "antigravity"]), /无需改动/);
+  run(["--client", "antigravity", "--uninstall"]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(ap)), {});
   x.hooks.Stop.push({ hooks: [{ type: "command", command: "other-tool" }] });
   fs.writeFileSync(xp, JSON.stringify(x));
   run(["--client", "codex", "--uninstall"]);
@@ -192,9 +244,11 @@ test("Rust 与 Node 对同一批夹具落盘一致", { skip: !binary }, (t) => {
       input: JSON.stringify(c.input), encoding: "utf8", env: { ...process.env, CCHUD_STATE_DIR: dir },
     });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, "");
+    const expectedStdout = c.client === "antigravity" ? hookReply(c.input, c.client) + "\n" : "";
+    assert.equal(result.stdout, expectedStdout, c.name);
     assert.equal(result.stderr, "");
-    const file = path.join(dir, "test-session.json");
+    const sid = c.input?.session_id || c.input?.conversationId || "test-session";
+    const file = path.join(dir, `${sid}.json`);
     if (c.expected) {
       const record = JSON.parse(fs.readFileSync(file, "utf8"));
       const expected = decide(normalizeHook(c.input, c.client), record.ts);
@@ -209,4 +263,12 @@ test("Rust 与 Node 对同一批夹具落盘一致", { skip: !binary }, (t) => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, "");
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "delegated.json"), "utf8")).source, "codex");
+
+  const agyDelegated = spawnSync(process.execPath, [path.resolve(__dirname, "../state.js"), "--client", "antigravity"], {
+    input: JSON.stringify({ hookEventName: "PreToolUse", conversationId: "delegated-agy", toolCall: { id: "t1", name: "edit_file" } }),
+    env: { ...process.env, PET_HOOK: binary, CCHUD_STATE_DIR: dir }, encoding: "utf8",
+  });
+  assert.equal(agyDelegated.status, 0, agyDelegated.stderr);
+  assert.equal(agyDelegated.stdout, '{"decision":"allow"}\n');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "delegated-agy.json"), "utf8")).source, "antigravity");
 });

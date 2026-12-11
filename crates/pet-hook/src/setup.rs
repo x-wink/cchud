@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use crate::adapter::Client;
 use serde_json::{Map, Value, json};
 
+const ANTIGRAVITY_BUNDLE: &str = "pet-hook";
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
     pub dry_run: bool,
@@ -27,7 +29,7 @@ impl Options {
                 "--client" => {
                     let value = args
                         .next()
-                        .ok_or("--client 后面要跟 claude、codex 或 all")?;
+                        .ok_or("--client 后面要跟 claude、codex、antigravity 或 all")?;
                     o.all = value == "all";
                     if !o.all {
                         o.client = Client::parse(&value)?;
@@ -40,7 +42,7 @@ impl Options {
             }
         }
         if o.all && o.settings.is_some() {
-            return Err("--client all 不能与 --settings 合用,请分别指定两个客户端".into());
+            return Err("--client all 不能与 --settings 合用,请分别指定客户端".into());
         }
         Ok(o)
     }
@@ -106,6 +108,14 @@ fn is_ours(command: &str, ours: &str) -> bool {
 }
 
 fn entry(ours: &str, client: Client, event: &str) -> Value {
+    if client == Client::Antigravity {
+        let handler = json!({ "type": "command", "command": ours, "timeout": 5 });
+        return if matches!(event, "PreToolUse" | "PostToolUse") {
+            json!({ "matcher": "*", "hooks": [handler] })
+        } else {
+            handler
+        };
+    }
     let mut hook = json!({ "type": "command", "command": ours, "async": true });
     // Codex 在会话结束时取消未完成的后台钩子,清理必须同步且受三秒上限约束。
     if client == Client::Codex && event == "SessionEnd" {
@@ -117,11 +127,20 @@ fn entry(ours: &str, client: Client, event: &str) -> Value {
 
 /// 从一个事件的条目列表里摘掉我们的钩子,返回摘了几条。只摘条目里属于我们的那几条命令:
 /// 手写的条目常把别人的钩子与旧的 `pet --hook` 放在同一个 `hooks` 数组里,整条删会连带删掉别人的;
-/// 摘空了的条目才整条去掉
+/// 同时兼容 Antigravity 的扁平 handler 对象与带 `hooks` 包装的分组条目。
 fn strip_ours(list: &mut Vec<Value>, ours: &str) -> usize {
     let mut dropped = 0;
-    let mut emptied = Vec::with_capacity(list.len());
+    let mut remove_entry = Vec::with_capacity(list.len());
     for entry in list.iter_mut() {
+        if entry
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|c| is_ours(c, ours))
+        {
+            dropped += 1;
+            remove_entry.push(true);
+            continue;
+        }
         let mut now_empty = false;
         if let Some(hooks) = entry.get_mut("hooks").and_then(Value::as_array_mut) {
             let n = hooks.len();
@@ -133,40 +152,35 @@ fn strip_ours(list: &mut Vec<Value>, ours: &str) -> usize {
             dropped += n - hooks.len();
             now_empty = n > 0 && hooks.is_empty();
         }
-        emptied.push(now_empty);
+        remove_entry.push(now_empty);
     }
     let mut i = 0;
     list.retain(|_| {
         i += 1;
-        !emptied[i - 1]
+        !remove_entry[i - 1]
     });
     dropped
 }
 
-/// 纯函数:在一份 settings 上应用安装 / 卸载,返回改动清单。settings 不是对象就报错,不猜
-pub fn apply_for(
-    settings: &mut Value,
+fn apply_events_map(
+    hooks: &mut Map<String, Value>,
     ours: &str,
     uninstall: bool,
     client: Client,
+    scope_name: &str,
 ) -> Result<Report, String> {
-    let root = settings.as_object_mut().ok_or("钩子配置顶层不是对象")?;
     let mut report = Report::default();
-    let hooks_value = root
-        .entry("hooks")
-        .or_insert_with(|| Value::Object(Map::new()));
-    let hooks = hooks_value
-        .as_object_mut()
-        .ok_or("钩子配置的 hooks 不是对象")?;
     for &event in client.events() {
+        if uninstall && !hooks.contains_key(event) {
+            continue;
+        }
         let list = hooks
             .entry(event)
             .or_insert_with(|| Value::Array(Vec::new()));
         let Some(list) = list.as_array_mut() else {
-            return Err(format!("hooks.{event} 不是数组"));
+            return Err(format!("{scope_name}.{event} 不是数组"));
         };
-        // 算「没动」要整条一模一样:指向本程序但同步跑、带了 matcher 的旧条目也得重写,
-        // 同步钩子会卡住会话
+        // 算「没动」要整条一模一样:指向本程序但形状不符的旧条目也得重写
         let wanted = entry(ours, client, event);
         let had_exact = list.contains(&wanted);
         let dropped = strip_ours(list, ours);
@@ -186,6 +200,48 @@ pub fn apply_for(
             hooks.remove(event);
         }
     }
+    Ok(report)
+}
+
+/// 纯函数:在一份 settings 上应用安装 / 卸载,返回改动清单。settings 不是对象就报错,不猜
+pub fn apply_for(
+    settings: &mut Value,
+    ours: &str,
+    uninstall: bool,
+    client: Client,
+) -> Result<Report, String> {
+    let root = settings.as_object_mut().ok_or("钩子配置顶层不是对象")?;
+    if client == Client::Antigravity {
+        if uninstall && !root.contains_key(ANTIGRAVITY_BUNDLE) {
+            return Ok(Report::default());
+        }
+        let bundle_value = root
+            .entry(ANTIGRAVITY_BUNDLE)
+            .or_insert_with(|| Value::Object(Map::new()));
+        let bundle = bundle_value
+            .as_object_mut()
+            .ok_or("钩子配置的 pet-hook 不是对象")?;
+        let reenabled = !uninstall
+            && bundle.get("enabled") == Some(&Value::Bool(false))
+            && bundle.remove("enabled").is_some();
+        let mut report = apply_events_map(bundle, ours, uninstall, client, ANTIGRAVITY_BUNDLE)?;
+        if reenabled && report.is_noop() {
+            report.replaced.push("enabled".to_string());
+        }
+        let only_enabled_left = bundle.keys().all(|k| k == "enabled");
+        if bundle.is_empty() || (uninstall && only_enabled_left) {
+            root.remove(ANTIGRAVITY_BUNDLE);
+        }
+        return Ok(report);
+    }
+
+    let hooks_value = root
+        .entry("hooks")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let hooks = hooks_value
+        .as_object_mut()
+        .ok_or("钩子配置的 hooks 不是对象")?;
+    let report = apply_events_map(hooks, ours, uninstall, client, "hooks")?;
     if hooks.is_empty() {
         root.remove("hooks");
     }
@@ -286,6 +342,53 @@ mod tests {
     use super::*;
 
     const EXE: &str = "/usr/local/bin/pet-hook";
+
+    #[test]
+    fn antigravity_uses_named_bundle_flat_and_grouped_events_and_preserves_neighbors() {
+        let original = json!({
+            "my-linter": {
+                "PostToolUse": [
+                    { "matcher": "edit_file", "hooks": [{ "type": "command", "command": "./lint.sh" }] }
+                ]
+            }
+        });
+        let mut value = original.clone();
+        let cmd = client_command(Path::new(EXE), Client::Antigravity);
+        assert_eq!(cmd, format!("{EXE} --client antigravity"));
+
+        let report = apply_for(&mut value, &cmd, false, Client::Antigravity).unwrap();
+        assert_eq!(report.added.len(), 5);
+        // SessionStart / PreInvocation / Stop 是扁平 handler 数组;PreToolUse / PostToolUse 带 matcher 包装
+        assert_eq!(value["pet-hook"]["SessionStart"][0]["command"], cmd);
+        assert!(value["pet-hook"]["SessionStart"][0].get("async").is_none());
+        assert_eq!(value["pet-hook"]["PreInvocation"][0]["timeout"], 5);
+        assert_eq!(value["pet-hook"]["Stop"][0]["command"], cmd);
+        assert_eq!(value["pet-hook"]["PreToolUse"][0]["matcher"], "*");
+        assert_eq!(
+            value["pet-hook"]["PreToolUse"][0]["hooks"][0]["command"],
+            cmd
+        );
+        assert_eq!(
+            value["pet-hook"]["PostToolUse"][0]["hooks"][0]["command"],
+            cmd
+        );
+
+        assert!(
+            apply_for(&mut value, &cmd, false, Client::Antigravity)
+                .unwrap()
+                .is_noop()
+        );
+
+        // 被禁用的 pet-hook 重新安装时恢复启用
+        value["pet-hook"]["enabled"] = false.into();
+        let reenabled = apply_for(&mut value, &cmd, false, Client::Antigravity).unwrap();
+        assert_eq!(reenabled.replaced, ["enabled"]);
+        assert!(value["pet-hook"].get("enabled").is_none());
+
+        let removed = apply_for(&mut value, &cmd, true, Client::Antigravity).unwrap();
+        assert_eq!(removed.removed.len(), 5);
+        assert_eq!(value, original);
+    }
 
     #[test]
     fn codex_install_is_idempotent_and_uninstall_preserves_neighbors() {

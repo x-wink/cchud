@@ -4,7 +4,7 @@
 
 `cchud` 是给 [Claude Code](https://claude.com/claude-code) 用的 `statusLine` 脚本。它从 stdin 读取 Claude Code 传入的会话 JSON，输出三行带颜色的终端状态栏。
 
-实时状态源与桌面通知同时支持 **Claude Code / Codex**，两端共用同一状态目录和七态契约；终端状态栏仅用于 Claude Code。
+实时状态源与桌面通知同时支持 **Claude Code / Codex / Antigravity**，三端共用同一状态目录和七态契约；终端状态栏仅用于 Claude Code。
 
 ## 效果
 
@@ -118,7 +118,7 @@ pet-hook setup --dry-run  # 只看会改什么;--uninstall 只删自己加的;--
 ```sh
 pet-hook setup --client codex --dry-run
 pet-hook setup --client codex
-# 同时安装两端：pet-hook setup --client all
+# 同时安装 Claude Code / Codex / Antigravity：pet-hook setup --client all
 # 卸载 Codex：pet-hook setup --client codex --uninstall
 ```
 
@@ -155,6 +155,35 @@ Codex 的 `PermissionRequest` 表示进入审批流程，其他 Hook 可能自�
 不装 Rust 写方时，也能把 Codex 上述八类事件的状态命令手动注册为 `node "/path/to/cchud/state.js" --client codex`。工具事件不加 matcher。`SessionEnd` 同步且 `timeout: 3`，其他事件可加 `async: true`；`state.js` 发现新版 `pet-hook` 就委托，旧二进制拒绝客户端参数或启动失败则回退 Node 写方。两条链路的事件语义由同一批夹具校验。
 
 状态档的 `event` 是共用语义，保留现有读方识别的事件词汇（如审批归一为 `Notification`）；`source`、`source_event`、`session_id`、可选的 `turn_id` 用于溯源。新增字段可缺省，旧状态档与旧读方仍可用。各客户端差异集中在 `hook-adapter.js` 与 `crates/pet-hook/src/adapter.rs`，状态写入与通知不判断客户端。
+
+## Antigravity 接入（实时状态与通知）
+
+Antigravity CLI（`agy`）、桌面 App 与 IDE 共用全局钩子配置 `~/.gemini/config/hooks.json`（可通过 `GEMINI_CONFIG_DIR` 改配置目录；注意 `~/.gemini/antigravity-cli/settings.json` 不会加载钩子）：
+
+```sh
+pet-hook setup --client antigravity --dry-run
+pet-hook setup --client antigravity
+# 卸载 Antigravity：pet-hook setup --client antigravity --uninstall
+```
+
+Antigravity 的 `hooks.json` 顶层是命名钩子集，`setup` 只维护其中的 `"pet-hook"` 条目，保留同一文件里的其他钩子集：
+
+- `SessionStart`、`PreInvocation`、`Stop` 为扁平 handler 数组；`PreToolUse`、`PostToolUse` 带 `matcher: "*"` 分组包装。
+- Antigravity 同步执行钩子并用 protojson 解析 stdout：`--client antigravity` 对 `PreToolUse` 输出 `{"decision":"allow"}`（交回后续钩子与默认权限策略，不绕过授权门禁），其余事件输出 `{}`。
+- `PreInvocation` 首步（`invocationNum == 0`）记为 `UserPromptSubmit/think`，后续步记为 `PostToolBatch/think` 清理上一批被拒调用；`PreToolUse` 按工具分流到 `bash`（`run_command` / `manage_task`）、`read`（`read_file` / `grep_search` 等）、`web`（`search_web` / `read_url_content` / `browser_*`）、`edit`（`edit_file` / `write_file` 等），`ask_question` 进入黄色 `wait` 并展示首题文案。
+- `Stop` 在 `fullyIdle: false`（后台异步命令或子代理仍在运行、等待唤醒）时保持 `think` 不提前报答完；`USER_CANCELED` 与 `ERROR` 记为 `Interrupt/idle` 且静默；带 `parentConversationId` 的子代理事件直接忽略，不抢主会话状态。会话身份显示项目名与 `AGY #短id`。
+- Antigravity 没有 `SessionEnd` 钩子，但打开会话期间持有 `<appDataDir>/presence/<conversationId>.lock` 排他锁；适配层从 `transcriptPath` 的 `brain` 祖先定位该锁写入 `live_lock`，会话关闭释放锁后桌宠即刻退场。
+
+如需桌面通知，可在 `~/.gemini/config/hooks.json` 新增独立命名钩子集：
+
+```json
+{
+  "cchud-notify": {
+    "Stop": [{ "type": "command", "command": "node \"/path/to/cchud/notify.js\" --client antigravity", "timeout": 5 }],
+    "PreToolUse": [{ "matcher": "ask_question", "hooks": [{ "type": "command", "command": "node \"/path/to/cchud/notify.js\" --client antigravity", "timeout": 5 }] }]
+  }
+}
+```
 
 ## 实时状态源（hooks，可选）
 

@@ -1,4 +1,5 @@
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 
@@ -29,7 +30,15 @@ function notificationState(type) {
 
 // 工具名 → 小兽姿态。hud.js（transcript 兜底推断）与 state.js（hook 实时记录）共用，
 // 放这里保证两条链路口径一致。
-function toolState(name) {
+function toolState(name, client = "claude") {
+  if (client === "codex" && name === "apply_patch") return "edit";
+  if (client === "antigravity") {
+    if (String(name || "").startsWith("browser_")) return "web";
+    if (/^(run_command|manage_task)$/.test(name)) return "bash";
+    if (/^(search_web|read_url_content)$/.test(name)) return "web";
+    if (/^(read_file|find_by_name|grep_search|list_dir|list_resources|read_resource|view_file|view_file_outline|view_code_item)$/.test(name)) return "read";
+    if (/^(write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content)$/.test(name)) return "edit";
+  }
   if (name === "Bash") return "bash";
   if (/^(WebSearch|WebFetch)$/.test(name)) return "web"; // 联网搜索 / 抓网页
   if (/^(Read|Grep|Glob|LS|NotebookRead)$/.test(name)) return "read";
@@ -46,17 +55,6 @@ function clipName(s, max = 12) {
 
 // 会话身份 —— ListAgents 列出、别的会话拿来寻址的那一串 "cchud-96 [3bbce9]"，返回
 // {name, ref, derived}。
-//   name：**寻址代号**，Claude Code 里 "Message from @cchud-96" / "sent to cchud-96" 用的就是它。
-//         Claude Code 把每个活跃会话登记成 <configDir>/sessions/<pid>.json，name 字段即是。
-//         原样返回不截断——截了就没法照抄去寻址了，要截由调用方自己决定。
-//   derived：名字是否是「项目目录名 + 随机字节」自动派生的（nameSource === "derived"）。
-//         非派生名（自动标题 auto、/rename 的 user）会同时被 Claude Code 写进终端标题栏，
-//         状态栏再印一遍就是重复——所以状态栏据此决定要不要显示，见 hud.js。
-//   ref ：sha256("session:" + 该会话的 messaging socket 路径) 的十六进制前 6 位。这一步照抄
-//         claude.exe 2.1.261 的算法（Ml/rCe，Il=6），不照抄就和 ListAgents 里的 [ref] 对不上，
-//         而同名会话正是靠 ref 区分的。socket 路径缺失（旧版）时 ref 为 ""。
-// 登记文件名是进程 pid 而非会话 id，所以按 sessionId 逐个匹配——目录里只有活跃会话，条目个位数。
-// 读不到（旧版 Claude Code、目录被清、非 CLI 入口）返回 undefined，调用方各自回落。
 function agentInfo(sid, dir) {
   if (!sid || !dir) return undefined;
   try {
@@ -82,10 +80,10 @@ function agentInfo(sid, dir) {
   return undefined;
 }
 
-
 const EVENTS = {
   claude: ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "Notification", "Stop", "SessionStart", "SessionEnd"],
   codex: ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop", "Interrupt", "SessionStart", "SessionEnd"],
+  antigravity: ["SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop"],
 };
 
 function hookClient(argv = process.argv.slice(2)) {
@@ -97,43 +95,120 @@ function hookArgs(client) {
   return client === "claude" ? [] : ["--client", client];
 }
 
+function hookReply(input, client = "claude") {
+  if (client !== "antigravity") return undefined;
+  const ev = input && typeof input === "object"
+    ? (typeof input.hookEventName === "string" && input.hookEventName ? input.hookEventName : input.hook_event_name)
+    : "";
+  return ev === "PreToolUse" ? '{"decision":"allow"}' : "{}";
+}
+
+function brainConversationId(p) {
+  const parts = String(p || "").split(/[\\/]/).filter(Boolean);
+  const idx = parts.indexOf("brain");
+  return idx >= 0 && idx + 1 < parts.length ? parts[idx + 1] : "";
+}
+
+function expandHome(p) {
+  if (typeof p !== "string" || !/^~[\\/]/.test(p)) return p;
+  const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
+  return home ? path.join(home, p.slice(2)) : p;
+}
+
+function basenameOf(p) {
+  return String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+}
+
 function normalizeHook(input, client = "claude") {
   if (!input || typeof input !== "object" || !EVENTS[client]) return undefined;
   const str = (v) => typeof v === "string" ? v : "";
-  const raw = str(input.hook_event_name);
+  const raw = client === "antigravity"
+    ? (str(input.hookEventName) || str(input.hook_event_name))
+    : str(input.hook_event_name);
   if (!EVENTS[client].includes(raw)) return undefined;
-  const sid = (str(input.session_id) || str(input.transcript_path).split(/[\\/]/).pop().replace(/\.jsonl$/, "")).replace(/[^\w.-]/g, "");
+  if (client === "antigravity") {
+    const parent = str(input.parentConversationId);
+    const conv = str(input.conversationId);
+    if (parent && parent !== conv) return undefined;
+  }
+  const rawSid = client === "antigravity"
+    ? (str(input.conversationId) || str(input.session_id) || brainConversationId(input.artifactDirectoryPath) || brainConversationId(input.transcriptPath))
+    : (str(input.session_id) || str(input.transcript_path).split(/[\\/]/).pop().replace(/\.jsonl$/, ""));
+  const sid = rawSid.replace(/[^\w.-]/g, "");
   if (!sid) return undefined;
-  const tool = str(input.tool_name);
+  const tool = client === "antigravity"
+    ? (str(input.toolCall?.name) || str(input.tool_name))
+    : str(input.tool_name);
   let kind, state, event = raw;
   switch (raw) {
     case "UserPromptSubmit": kind = "prompt"; state = "think"; break;
+    case "PreInvocation":
+      if (typeof input.invocationNum === "number" && input.invocationNum > 0) {
+        kind = "batch_end"; state = "think"; event = "PostToolBatch";
+      } else {
+        kind = "prompt"; state = "think"; event = "UserPromptSubmit";
+      }
+      break;
     case "PreToolUse":
       kind = "tool_start";
-      state = client === "codex" && tool === "request_user_input" ? "wait"
-        : client === "codex" && tool === "apply_patch" ? "edit" : toolState(tool);
+      state = (client === "codex" && tool === "request_user_input")
+        || (client === "antigravity" && tool === "ask_question")
+        ? "wait"
+        : toolState(tool, client);
       if (state === "wait") event = "Notification";
       break;
     case "PostToolUse": case "PostToolUseFailure": kind = "tool_end"; state = "think"; break;
     case "PostToolBatch": kind = "batch_end"; state = "think"; break;
     case "Notification": kind = "notice"; state = notificationState(str(input.notification_type)); break;
     case "PermissionRequest": kind = "notice"; state = "wait"; event = "Notification"; break;
-    case "Stop": kind = "done"; state = "idle"; break;
+    case "Stop":
+      if (client === "antigravity") {
+        const reason = str(input.terminationReason);
+        if (reason === "USER_CANCELED" || reason === "ERROR") {
+          kind = "interrupt"; state = "idle"; event = "Interrupt";
+        } else if (input.fullyIdle === false) {
+          kind = "batch_end"; state = "think"; event = "PostToolBatch";
+        } else {
+          kind = "done"; state = "idle";
+        }
+      } else {
+        kind = "done"; state = "idle";
+      }
+      break;
     case "SessionStart": kind = "start"; state = client === "codex" && input.source === "compact" ? "think" : "idle"; break;
     case "SessionEnd": kind = "end"; state = "idle"; break;
     case "Interrupt": kind = "interrupt"; state = "idle"; break;
   }
   if (!state) return undefined;
+  const callRaw = client === "antigravity"
+    ? (str(input.toolCall?.id) || str(input.tool_use_id))
+    : str(input.tool_use_id);
+  const transcriptRaw = client === "antigravity"
+    ? (str(input.transcriptPath) || str(input.transcript_path))
+    : str(input.transcript_path);
+  const turnRaw = client === "antigravity"
+    ? (str(input.executionId) || str(input.turn_id))
+    : str(input.turn_id);
+  let message = str(input.message);
+  if (client === "codex" && raw === "PermissionRequest") {
+    message = str(input.tool_input?.description);
+  } else if (client === "antigravity" && raw === "PreToolUse" && tool === "ask_question") {
+    message = str(input.toolCall?.args?.questions?.[0]?.question) || message;
+  }
+  const cwd = str(input.cwd);
+  const project = cwd
+    ? basenameOf(cwd)
+    : (client === "antigravity" && Array.isArray(input.workspacePaths) ? basenameOf(str(input.workspacePaths[0])) : "");
   return {
     kind, state, event, source: client, source_event: raw, session_id: sid,
-    turn_id: str(input.turn_id), call_id: str(input.tool_use_id).replace(/[^\w-]/g, ""),
-    tool, transcript: str(input.transcript_path),
-    message: client === "codex" && raw === "PermissionRequest" ? str(input.tool_input?.description) : str(input.message),
-    project: str(input.cwd).replace(/[\\/]+$/, "").split(/[\\/]/).pop(),
+    turn_id: turnRaw, call_id: callRaw.replace(/[^\w-]/g, ""),
+    tool, transcript: expandHome(transcriptRaw),
+    message,
+    project,
   };
 }
 
-// transcript 只为 Claude 的旧版本补名字;Codex 的日志不是稳定接口。
+// transcript 只为 Claude 的旧版本补名字;Codex 与 Antigravity 的日志不用于取标题。
 function titleFromTranscript(tp) {
   try {
     const lines = fs.readFileSync(tp, "utf8").split("\n");
@@ -150,6 +225,7 @@ function titleFromTranscript(tp) {
 
 function identity(event, cfg) {
   if (event.source === "codex") return { name: cfg.sessionName ? "Codex #" + event.session_id.slice(0, 8) : "" };
+  if (event.source === "antigravity") return { name: cfg.sessionName ? "AGY #" + event.session_id.slice(0, 8) : "" };
   const agent = cfg.sessionName && agentInfo(event.session_id, cfg.sessionsDir);
   return {
     name: cfg.sessionName ? clipName(agent?.name) || titleFromTranscript(event.transcript) : "",
@@ -158,13 +234,17 @@ function identity(event, cfg) {
 }
 
 function liveLock(event) {
-  if (event.source !== "codex" || !event.transcript) return undefined;
+  if (!event.transcript) return undefined;
+  let marker, lockDir;
+  if (event.source === "codex") { marker = "sessions"; lockDir = "thread-writer-locks"; }
+  else if (event.source === "antigravity") { marker = "brain"; lockDir = "presence"; }
+  else return undefined;
   for (let dir = path.dirname(event.transcript); path.dirname(dir) !== dir; dir = path.dirname(dir)) {
-    if (path.basename(dir) !== "sessions") continue;
-    const lock = path.join(path.dirname(dir), "thread-writer-locks", event.session_id + ".lock");
+    if (path.basename(dir) !== marker) continue;
+    const lock = path.join(path.dirname(dir), lockDir, event.session_id + ".lock");
     try { return fs.statSync(lock).isFile() ? lock : undefined; } catch { return undefined; }
   }
   return undefined;
 }
 
-module.exports = { normalizeHook, hookClient, hookArgs, identity, liveLock, toolState, notificationState, agentInfo, clipName };
+module.exports = { normalizeHook, hookClient, hookArgs, hookReply, identity, liveLock, toolState, notificationState, agentInfo, clipName };

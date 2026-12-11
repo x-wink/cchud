@@ -8,14 +8,20 @@ pub enum Client {
     #[default]
     Claude,
     Codex,
+    Antigravity,
 }
 
 impl Client {
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Antigravity];
+
     pub fn parse(s: &str) -> Result<Self, String> {
         match s {
             "claude" => Ok(Self::Claude),
             "codex" => Ok(Self::Codex),
-            _ => Err(format!("不支持的客户端 {s},可用 claude 或 codex")),
+            "antigravity" => Ok(Self::Antigravity),
+            _ => Err(format!(
+                "不支持的客户端 {s},可用 claude、codex 或 antigravity"
+            )),
         }
     }
 
@@ -23,6 +29,7 @@ impl Client {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
         }
     }
 
@@ -49,24 +56,39 @@ impl Client {
                 "SessionStart",
                 "SessionEnd",
             ],
+            Self::Antigravity => &[
+                "SessionStart",
+                "PreInvocation",
+                "PreToolUse",
+                "PostToolUse",
+                "Stop",
+            ],
         }
     }
 
     pub fn config_dir(self) -> Option<PathBuf> {
-        let (env, fallback) = match self {
-            Self::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
-            Self::Codex => ("CODEX_HOME", ".codex"),
+        let env = match self {
+            Self::Claude => "CLAUDE_CONFIG_DIR",
+            Self::Codex => "CODEX_HOME",
+            Self::Antigravity => "GEMINI_CONFIG_DIR",
         };
         std::env::var_os(env)
             .filter(|d| !d.is_empty())
             .map(PathBuf::from)
-            .or_else(|| pet_state::home_dir().map(|h| h.join(fallback)))
+            .or_else(|| {
+                let home = pet_state::home_dir()?;
+                Some(match self {
+                    Self::Claude => home.join(".claude"),
+                    Self::Codex => home.join(".codex"),
+                    Self::Antigravity => home.join(".gemini").join("config"),
+                })
+            })
     }
 
     pub fn settings_path(self) -> Option<PathBuf> {
         Some(self.config_dir()?.join(match self {
             Self::Claude => "settings.json",
-            Self::Codex => "hooks.json",
+            Self::Codex | Self::Antigravity => "hooks.json",
         }))
     }
 
@@ -93,8 +115,32 @@ impl Client {
         match self {
             Self::Claude => command,
             Self::Codex => format!("{command} --client codex"),
+            Self::Antigravity => format!("{command} --client antigravity"),
         }
     }
+}
+
+/// Antigravity 同步执行钩子并用 protojson 严格解析 stdout;PreToolUse 返 allow 交回默认权限策略,
+/// 其余事件返空对象。Claude 与 Codex 必须保持零 stdout(同步钩子的输出会被注入对话上下文)。
+pub fn hook_stdout(client: Client, input: Option<&Value>) -> Option<&'static str> {
+    if client != Client::Antigravity {
+        return None;
+    }
+    let event = input
+        .map(|v| {
+            let camel = text(v, "hookEventName");
+            if camel.is_empty() {
+                text(v, "hook_event_name")
+            } else {
+                camel
+            }
+        })
+        .unwrap_or("");
+    Some(if event == "PreToolUse" {
+        r#"{"decision":"allow"}"#
+    } else {
+        "{}"
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,7 +178,50 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
+fn sanitize_id(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        .collect()
+}
+
+fn brain_conversation_id(path: &str) -> &str {
+    let mut after_brain = false;
+    for part in path.split(['/', '\\']) {
+        if part.is_empty() {
+            continue;
+        }
+        if after_brain {
+            return part;
+        }
+        if part == "brain" {
+            after_brain = true;
+        }
+    }
+    ""
+}
+
+#[cfg(test)]
 pub fn session_id(input: &Value) -> String {
+    session_id_for(Client::Claude, input)
+}
+
+pub fn session_id_for(client: Client, input: &Value) -> String {
+    if client == Client::Antigravity {
+        let cid = text(input, "conversationId");
+        let raw = if !cid.is_empty() {
+            cid
+        } else if !text(input, "session_id").is_empty() {
+            text(input, "session_id")
+        } else {
+            let from_artifact = brain_conversation_id(text(input, "artifactDirectoryPath"));
+            if !from_artifact.is_empty() {
+                from_artifact
+            } else {
+                brain_conversation_id(text(input, "transcriptPath"))
+            }
+        };
+        return sanitize_id(raw);
+    }
     let sid = text(input, "session_id");
     let raw = if sid.is_empty() {
         text(input, "transcript_path")
@@ -143,20 +232,73 @@ pub fn session_id(input: &Value) -> String {
     } else {
         sid
     };
-    raw.chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
-        .collect()
+    sanitize_id(raw)
+}
+
+fn expand_home(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\"))
+        && let Some(home) = pet_state::home_dir()
+    {
+        return home.join(rest).to_string_lossy().into_owned();
+    }
+    path.to_string()
+}
+
+fn basename_of(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
 }
 
 pub fn normalize(client: Client, input: &Value) -> Option<Event> {
-    let raw = text(input, "hook_event_name");
+    let raw = if client == Client::Antigravity {
+        let camel = text(input, "hookEventName");
+        if camel.is_empty() {
+            text(input, "hook_event_name")
+        } else {
+            camel
+        }
+    } else {
+        text(input, "hook_event_name")
+    };
     if !client.events().contains(&raw) {
         return None;
     }
-    let tool = text(input, "tool_name");
+    if client == Client::Antigravity {
+        let parent = text(input, "parentConversationId");
+        let conv = text(input, "conversationId");
+        if !parent.is_empty() && parent != conv {
+            return None;
+        }
+    }
+    let tool = if client == Client::Antigravity {
+        let nested = text(&input["toolCall"], "name");
+        if nested.is_empty() {
+            text(input, "tool_name")
+        } else {
+            nested
+        }
+    } else {
+        text(input, "tool_name")
+    };
     let (kind, state, event) = match raw {
         "UserPromptSubmit" => (Kind::Prompt, State::Think, raw),
-        "PreToolUse" if client == Client::Codex && tool == "request_user_input" => {
+        "PreInvocation" => {
+            let inv = input
+                .get("invocationNum")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            if inv <= 0 {
+                (Kind::Prompt, State::Think, "UserPromptSubmit")
+            } else {
+                (Kind::BatchEnd, State::Think, "PostToolBatch")
+            }
+        }
+        "PreToolUse"
+            if (client == Client::Codex && tool == "request_user_input")
+                || (client == Client::Antigravity && tool == "ask_question") =>
+        {
             (Kind::ToolStart, State::Wait, "Notification")
         }
         "PreToolUse" => (Kind::ToolStart, tool_state(client, tool), raw),
@@ -168,6 +310,16 @@ pub fn normalize(client: Client, input: &Value) -> Option<Event> {
             raw,
         ),
         "PermissionRequest" => (Kind::Notice, State::Wait, "Notification"),
+        "Stop" if client == Client::Antigravity => {
+            let reason = text(input, "terminationReason");
+            if matches!(reason, "USER_CANCELED" | "ERROR") {
+                (Kind::Interrupt, State::Idle, "Interrupt")
+            } else if input.get("fullyIdle").and_then(Value::as_bool) == Some(false) {
+                (Kind::BatchEnd, State::Think, "PostToolBatch")
+            } else {
+                (Kind::Done, State::Idle, raw)
+            }
+        }
         "Stop" => (Kind::Done, State::Idle, raw),
         "SessionStart" if client == Client::Codex && text(input, "source") == "compact" => {
             (Kind::Start, State::Think, raw)
@@ -177,13 +329,66 @@ pub fn normalize(client: Client, input: &Value) -> Option<Event> {
         "Interrupt" => (Kind::Interrupt, State::Idle, raw),
         _ => return None,
     };
-    let sid = session_id(input);
+    let sid = session_id_for(client, input);
     if sid.is_empty() {
         return None;
     }
     let message = match client {
         Client::Codex if raw == "PermissionRequest" => text(&input["tool_input"], "description"),
+        Client::Antigravity if raw == "PreToolUse" && tool == "ask_question" => {
+            let q = input["toolCall"]["args"]["questions"]
+                .get(0)
+                .and_then(|item| item.get("question"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if q.is_empty() {
+                text(input, "message")
+            } else {
+                q
+            }
+        }
         _ => text(input, "message"),
+    };
+    let call_raw = if client == Client::Antigravity {
+        let nested = text(&input["toolCall"], "id");
+        if nested.is_empty() {
+            text(input, "tool_use_id")
+        } else {
+            nested
+        }
+    } else {
+        text(input, "tool_use_id")
+    };
+    let transcript_raw = if client == Client::Antigravity {
+        let camel = text(input, "transcriptPath");
+        if camel.is_empty() {
+            text(input, "transcript_path")
+        } else {
+            camel
+        }
+    } else {
+        text(input, "transcript_path")
+    };
+    let turn_raw = if client == Client::Antigravity {
+        let exec_id = text(input, "executionId");
+        if exec_id.is_empty() {
+            text(input, "turn_id")
+        } else {
+            exec_id
+        }
+    } else {
+        text(input, "turn_id")
+    };
+    let cwd = text(input, "cwd");
+    let project = if !cwd.is_empty() {
+        basename_of(cwd)
+    } else if client == Client::Antigravity {
+        input["workspacePaths"]
+            .get(0)
+            .and_then(Value::as_str)
+            .map_or("", basename_of)
+    } else {
+        ""
     };
     Some(Event {
         kind,
@@ -192,20 +397,15 @@ pub fn normalize(client: Client, input: &Value) -> Option<Event> {
         source: client.name().into(),
         source_event: raw.into(),
         session_id: sid,
-        turn_id: text(input, "turn_id").into(),
-        call_id: text(input, "tool_use_id")
+        turn_id: turn_raw.into(),
+        call_id: call_raw
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
             .collect(),
         tool: tool.into(),
-        transcript: text(input, "transcript_path").into(),
+        transcript: expand_home(transcript_raw),
         message: message.into(),
-        project: text(input, "cwd")
-            .trim_end_matches(['/', '\\'])
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or("")
-            .into(),
+        project: project.into(),
         client,
     })
 }
@@ -213,6 +413,25 @@ pub fn normalize(client: Client, input: &Value) -> Option<Event> {
 pub fn tool_state(client: Client, name: &str) -> State {
     if client == Client::Codex && name == "apply_patch" {
         return State::Edit;
+    }
+    if client == Client::Antigravity {
+        if name.starts_with("browser_") {
+            return State::Web;
+        }
+        match name {
+            "run_command" | "manage_task" => return State::Bash,
+            "search_web" | "read_url_content" => return State::Web,
+            "read_file" | "find_by_name" | "grep_search" | "list_dir" | "list_resources"
+            | "read_resource" | "view_file" | "view_file_outline" | "view_code_item" => {
+                return State::Read;
+            }
+            "write_file"
+            | "edit_file"
+            | "write_to_file"
+            | "replace_file_content"
+            | "multi_replace_file_content" => return State::Edit,
+            _ => {}
+        }
     }
     match name {
         "Bash" => State::Bash,
@@ -242,21 +461,23 @@ pub fn notification_state(kind: Option<&str>) -> Option<State> {
 }
 
 impl Event {
-    /// Codex 的写者锁是本机能力探测,不是稳定的日志协议。只在确实存在时携带;
-    /// 老版本或其他客户端不提供凭据,下游无需按来源分支。
+    /// Codex 的写者锁与 Antigravity 的 presence 锁均为本机排他文件锁探测,不是日志协议。
+    /// 只在锁路径实际存在时携带;其他环境不提供凭据,下游无需按来源分支。
     pub fn live_lock(&self) -> String {
-        if self.client != Client::Codex {
-            return String::new();
-        }
+        let (ancestor_dir, lock_dir) = match self.client {
+            Client::Codex => ("sessions", "thread-writer-locks"),
+            Client::Antigravity => ("brain", "presence"),
+            Client::Claude => return String::new(),
+        };
         let Some(root) = Path::new(&self.transcript)
             .ancestors()
-            .find(|path| path.file_name().is_some_and(|name| name == "sessions"))
+            .find(|path| path.file_name().is_some_and(|name| name == ancestor_dir))
             .and_then(Path::parent)
         else {
             return String::new();
         };
         let lock = root
-            .join("thread-writer-locks")
+            .join(lock_dir)
             .join(format!("{}.lock", self.session_id));
         if lock.is_file() {
             lock.to_string_lossy().into_owned()
@@ -269,6 +490,10 @@ impl Event {
         match self.client {
             Client::Codex => format!(
                 "Codex #{}",
+                self.session_id.chars().take(8).collect::<String>()
+            ),
+            Client::Antigravity => format!(
+                "AGY #{}",
                 self.session_id.chars().take(8).collect::<String>()
             ),
             Client::Claude => self
@@ -334,7 +559,43 @@ mod tests {
     }
 
     #[test]
-    fn shared_fixtures_normalize_both_clients() {
+    fn antigravity_presence_lock_and_stdout_protocol_work_across_events() {
+        let root = std::env::temp_dir().join(format!("pet-hook-agy-live-{}", std::process::id()));
+        let transcript =
+            root.join("antigravity-cli/brain/conv-123/.system_generated/logs/transcript.jsonl");
+        let lock = root.join("antigravity-cli/presence/conv-123.lock");
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        let pre_tool = serde_json::json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-123",
+            "transcriptPath": transcript,
+            "workspacePaths": ["/workspace/oxforge"],
+            "toolCall": { "id": "call_1", "name": "run_command", "args": {} }
+        });
+        assert_eq!(
+            hook_stdout(Client::Antigravity, Some(&pre_tool)),
+            Some(r#"{"decision":"allow"}"#)
+        );
+        assert_eq!(hook_stdout(Client::Antigravity, None), Some("{}"));
+        assert_eq!(hook_stdout(Client::Claude, Some(&pre_tool)), None);
+
+        let event = normalize(Client::Antigravity, &pre_tool).unwrap();
+        assert_eq!(event.project, "oxforge");
+        assert_eq!(event.session_name(), "AGY #conv-123");
+        assert!(event.live_lock().is_empty());
+        std::fs::write(&lock, b"").unwrap();
+        assert_eq!(event.live_lock(), lock.display().to_string());
+
+        let states = root.join("states");
+        crate::hook::run(&event, &states, 2000);
+        let stored: pet_state::Record =
+            serde_json::from_slice(&std::fs::read(states.join("conv-123.json")).unwrap()).unwrap();
+        assert_eq!(stored.live_lock, lock.display().to_string());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_fixtures_normalize_all_clients() {
         let cases: Value =
             serde_json::from_str(include_str!("../../../tests/fixtures/hooks.json")).unwrap();
         for case in cases.as_array().unwrap() {
@@ -353,8 +614,16 @@ mod tests {
                 assert_eq!(&record[key], value, "{}:{key}", case["name"]);
             }
             assert_eq!(record["source"], case["client"]);
-            assert_eq!(record["source_event"], case["input"]["hook_event_name"]);
-            assert_eq!(record["session_id"], case["input"]["session_id"]);
+            let raw_event = case["input"]
+                .get("hook_event_name")
+                .or_else(|| case["input"].get("hookEventName"))
+                .unwrap();
+            let raw_sid = case["input"]
+                .get("session_id")
+                .or_else(|| case["input"].get("conversationId"))
+                .unwrap();
+            assert_eq!(&record["source_event"], raw_event);
+            assert_eq!(&record["session_id"], raw_sid);
         }
     }
 
@@ -374,6 +643,12 @@ mod tests {
                 .ends_with("hooks.json")
         );
         assert!(
+            Client::Antigravity
+                .settings_path()
+                .unwrap()
+                .ends_with("hooks.json")
+        );
+        assert!(
             normalize(
                 Client::Codex,
                 &serde_json::json!({"session_id":12,"hook_event_name":"Stop"})
@@ -383,6 +658,13 @@ mod tests {
         assert_eq!(
             session_id(&serde_json::json!({"transcript_path":"C:\\logs\\sid.jsonl"})),
             "sid"
+        );
+        assert_eq!(
+            session_id_for(
+                Client::Antigravity,
+                &serde_json::json!({"transcriptPath":"/home/u/.gemini/antigravity-cli/brain/agy-99/.system_generated/logs/transcript.jsonl"})
+            ),
+            "agy-99"
         );
     }
 
@@ -395,6 +677,10 @@ mod tests {
         assert_eq!(
             Client::Claude.command_for(Path::new(r"C:\Program Files\pet-hook.exe"), true),
             "\"C:/Program Files/pet-hook.exe\""
+        );
+        assert_eq!(
+            Client::Antigravity.command_for(Path::new(r"C:\Program Files\pet-hook.exe"), true),
+            "\"C:/Program Files/pet-hook.exe\" --client antigravity"
         );
         assert_eq!(
             Client::Codex.command_for(Path::new("/a b/pet-hook"), false),
