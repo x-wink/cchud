@@ -366,17 +366,34 @@ test("hud.js 兼容 Antigravity statusLine:双配额组切换、实时姿态融�
   assert.match(lines1[2], /oxforge #d7ee8195/);
   assert.doesNotMatch(lines1[2], /claude-leak/);
 
-  // Claude 默认忙碌态保持陶土橙 #d97757
+  // Claude 默认忙碌态保持陶土橙 #d97757，且支持 fast_mode: true (⚡) 与 effort.level
   const claudeRaw = spawnSync(
     process.execPath,
     [path.resolve(__dirname, "../hud.js")],
     {
-      input: JSON.stringify({ model: { display_name: "Opus" } }),
+      input: JSON.stringify({
+        model: { display_name: "Opus 5.5" },
+        fast_mode: true,
+        effort: { level: "high" },
+        cost: { total_cost_usd: 1.5 },
+      }),
       encoding: "utf8",
       env: { ...process.env, HUD_FAKE_STATE: "think" },
     },
   ).stdout;
   assert.match(claudeRaw, /\x1b\[38;2;217;119;87m/, "Claude 忙碌态应保持陶土橙 #d97757");
+  assert.match(claudeRaw, /\x1b\[38;2;250;204;21m⚡/, "Claude fast_mode 应亮黄色闪电");
+  assert.match(stripAnsi(claudeRaw), /Opus 5\.5 \(high\) ⚡ \$1\.50/);
+
+  // Antigravity 无括号模型名自动补 model.effort，且显示 Shift+Tab 的 cycle_mode (auto/plan)
+  const agyModeLines = stripAnsi(
+    runHud({
+      ...basePayload,
+      model: { id: "Orchestrator", display_name: "Orchestrator", effort: "low" },
+      cycle_mode: "auto",
+    }),
+  ).trimEnd().split("\n");
+  assert.match(agyModeLines[2], /Orchestrator \(low\) \[auto\] \$0\.42/);
 
   // 正例 2: 切到 Claude 模型时自动读取 3p-5h(80%) + 3p-weekly(40%)，tool_confirmation_pending 立即变黄等确认 !
   const raw2 = runHud({
@@ -419,7 +436,7 @@ test("codex-hud.js 实现 Codex MCP 状态栏协议:亮白小兽、双窗口限�
   );
 
   const nowSec = Math.floor(Date.now() / 1000);
-  const makeSnapshot = (runState) => ({
+  const makeSnapshot = (runState, tier = "default", tierName = undefined) => ({
     account: {
       rate_limits: [
         {
@@ -434,7 +451,13 @@ test("codex-hud.js 实现 Codex MCP 状态栏协议:亮白小兽、双窗口限�
       id: sid,
       name: null,
       agent: { state: runState },
-      model: { display_name: "gpt-6.2-sol", provider: "openai", reasoning_level: "high" },
+      model: {
+        display_name: "gpt-6.2-sol",
+        provider: "openai",
+        reasoning_level: "high",
+        service_tier: tier,
+        ...(tierName ? { service_tier_display_name: tierName } : {}),
+      },
       workspace: { cwd: "/Users/mac/workspace/oxforge" },
       usage: {
         context: { used_percentage: 32.1, context_window_size: 1000000, used_tokens: 321000 },
@@ -457,13 +480,13 @@ test("codex-hud.js 实现 Codex MCP 状态栏协议:亮白小兽、双窗口限�
       jsonrpc: "2.0",
       id: 4,
       method: "resources/read",
-      params: { uri: "ui://cchud/footer", _meta: { "com.openai/codex-statusline-state": makeSnapshot("waiting") } },
+      params: { uri: "ui://cchud/footer", _meta: { "com.openai/codex-statusline-state": makeSnapshot("waiting", "priority", "Fast") } },
     },
     {
       jsonrpc: "2.0",
       id: 5,
       method: "resources/read",
-      params: { uri: "ui://cchud/footer", _meta: { "com.openai/codex-statusline-state": makeSnapshot("ready") } },
+      params: { uri: "ui://cchud/footer", _meta: { "com.openai/codex-statusline-state": makeSnapshot("ready", "ultrafast", "Ultrafast") } },
     },
     {
       jsonrpc: "2.0",
@@ -503,15 +526,18 @@ test("codex-hud.js 实现 Codex MCP 状态栏协议:亮白小兽、双窗口限�
   assert.match(textWorking[1], /ctx ▰▰▱▱▱▱ 32%.*5h ▰▰▰▱▱▱ 45% ↻2h0m.*7d ▰▱▱▱▱▱ 18% ↻5d0h/);
   assert.match(textWorking[2], /gpt-6\.2-sol \(high\) \$0\.85  ·  oxforge #01a2632d/);
 
-  // id=4: waiting => 黄色 #facc15 等确认 !
+  // id=4: waiting + priority(Fast) => 黄色 #facc15 等确认 !，尾行带亮黄闪电 ⚡
   const treeWaiting = JSON.parse(replies[3].result.contents[0].text);
   assert.equal(treeWaiting.children[0].children[0].props.color, "#facc15");
   assert.match(flattenText(treeWaiting.children[0]), /!.*等确认/);
+  assert.match(flattenText(treeWaiting.children[2]), /gpt-6\.2-sol \(high\) ⚡ \$0\.85/);
+  assert.ok(treeWaiting.children[2].children.some((n) => n.props?.color === "#facc15" && n.children?.[0] === "⚡"));
 
-  // id=5: 反例 ready => 即使钩子档仍是 edit,状态栏立即回绿色 #4ade80 休息 zᶻ
+  // id=5: 反例 ready + ultrafast => 即使钩子档仍是 edit,状态栏立即回绿色 #4ade80 休息 zᶻ，尾行带双闪电 ⚡⚡
   const treeReady = JSON.parse(replies[4].result.contents[0].text);
   assert.equal(treeReady.children[0].children[0].props.color, "#4ade80");
   assert.match(flattenText(treeReady.children[0]), /zᶻ.*休息中/);
+  assert.match(flattenText(treeReady.children[2]), /gpt-6\.2-sol \(high\) ⚡⚡ \$0\.85/);
 
   // id=6: 反例 非法 URI 返回 -32602
   assert.equal(replies[5].error.code, -32602);

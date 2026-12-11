@@ -4,7 +4,18 @@
 const fs = require("fs");
 const path = require("path");
 const { loadConfig, toolState, agentInfo, brainConversationId, hookClient } = require("./config");
-const { renderSprite, bar, levelAnsi, fmtT, fmtD, readHookRecord } = require("./hud-core");
+const {
+  WAIT_HEX,
+  hexToAnsi,
+  renderSprite,
+  bar,
+  levelAnsi,
+  fmtT,
+  fmtD,
+  formatModelLabel,
+  resolveSpeedBadge,
+  readHookRecord,
+} = require("./hud-core");
 
 const CFG = loadConfig();
 let s = "";
@@ -269,7 +280,16 @@ process.stdin.on("end", () => {
   if (ctx == null && cw.context_window_size && cw.total_input_tokens != null)
     ctx = (cw.total_input_tokens / cw.context_window_size) * 100;
   const { five, fiveR, seven, sevenR } = resolveQuotaLimits(j);
-  const model = (j.model || {}).display_name || "";
+  const modelObj = j.model || {};
+  const effortLevel = (j.effort && j.effort.level) || modelObj.effort || "";
+  const model = formatModelLabel(modelObj.display_name || modelObj.id || "", effortLevel);
+  const speed = resolveSpeedBadge({
+    fastMode: j.fast_mode,
+    speed: j.speed,
+    serviceTier: j.service_tier || modelObj.service_tier,
+    serviceTierName: modelObj.service_tier_display_name,
+  });
+  const cycleMode = isAgy && typeof j.cycle_mode === "string" ? j.cycle_mode.trim() : "";
   const rawCost = (j.cost || {}).total_cost_usd != null ? j.cost.total_cost_usd : (j.cost || {}).total_usd;
   const cost = typeof rawCost === "number" ? rawCost : undefined,
     dur = fmtD((j.cost || {}).total_duration_ms);
@@ -303,10 +323,13 @@ process.stdin.on("end", () => {
     todos && todos.length > 1 && todoDone < todos.length
       ? D + "✓" + todoDone + "/" + todos.length + R
       : "";
+  const fastAnsi = hexToAnsi(WAIT_HEX);
   const tail = [];
-  if (model) tail.push(model);
-  if (cost != null) tail.push("$" + cost.toFixed(2));
-  if (dur) tail.push("⧗" + dur);
+  if (model) tail.push(D + model + R);
+  if (speed) tail.push(fastAnsi + speed + R);
+  if (cycleMode) tail.push(D + "[" + cycleMode + "]" + R);
+  if (cost != null) tail.push(D + "$" + cost.toFixed(2) + R);
+  if (dur) tail.push(D + "⧗" + dur + R);
 
   const projDir = (j.workspace || {}).project_dir || j.cwd || "";
   const proj = projDir ? path.basename(projDir) : "";
@@ -319,7 +342,7 @@ process.stdin.on("end", () => {
     if (CFG.sessionRef && agent.ref) idBits.push("[" + agent.ref + "]");
     else if (CFG.sessionId && sid) idBits.push("#" + sid.slice(0, CFG.sessionIdLen));
   }
-  const info3 = [todoSeg, tail.length ? D + tail.join(" ") + R : "", idBits.length ? D + idBits.join(" ") + R : ""]
+  const info3 = [todoSeg, tail.join(" "), idBits.length ? D + idBits.join(" ") + R : ""]
     .filter(Boolean)
     .join(sep);
 

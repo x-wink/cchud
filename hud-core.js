@@ -88,6 +88,24 @@ function fmtD(ms) {
   return m >= 60 ? Math.floor(m / 60) + "h" + (m % 60) + "m" : m + "m";
 }
 
+function formatModelLabel(displayName, effortLevel) {
+  const base = String(displayName || "").trim();
+  const effort = String(effortLevel || "").trim();
+  if (!base || !effort || /\([^)]+\)/.test(base)) return base;
+  return `${base} (${effort})`;
+}
+
+// 归一三端加速档位：
+//   Claude Code: payload.fast_mode === true (或 speed === "fast") → ⚡
+//   Codex: model.service_tier === "priority" | "fast" (display "Fast") → ⚡；"ultrafast" → ⚡⚡
+//   Antigravity: 预留同口径 fast_mode / service_tier 检测
+function resolveSpeedBadge({ fastMode, speed, serviceTier, serviceTierName } = {}) {
+  const combined = `${serviceTier || ""} ${serviceTierName || ""} ${speed || ""}`.toLowerCase();
+  if (/ultra[-_\s]?fast/.test(combined)) return "⚡⚡";
+  if (fastMode === true || /\b(fast|priority)\b/.test(combined)) return "⚡";
+  return "";
+}
+
 function readLiveCall(stateDir, sid) {
   if (!stateDir || !sid) return null;
   try {
@@ -135,5 +153,7 @@ module.exports = {
   levelHex,
   fmtT,
   fmtD,
+  formatModelLabel,
+  resolveSpeedBadge,
   readHookRecord,
 };

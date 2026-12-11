@@ -3,7 +3,16 @@
 const path = require("path");
 const readline = require("readline");
 const { loadConfig } = require("./config");
-const { renderSprite, bar, levelHex, fmtT, readHookRecord } = require("./hud-core");
+const {
+  WAIT_HEX,
+  renderSprite,
+  bar,
+  levelHex,
+  fmtT,
+  formatModelLabel,
+  resolveSpeedBadge,
+  readHookRecord,
+} = require("./hud-core");
 
 const URI = "ui://cchud/footer";
 const TOOL = {
@@ -99,18 +108,25 @@ function renderCodexTree(snapshot = {}, cfg = loadConfig(), nowMs = Date.now()) 
   });
   const row2 = lineNode(row2Parts);
 
-  // 第 3 行：小兽脚部 + 模型（带推理档位）+ 花费 + 项目名与会话短 id
+  // 第 3 行：小兽脚部 + 模型（带推理档位与 Fast/Ultrafast 闪电）+ 花费 + 项目名与会话短 id
   const m = thread.model || {};
-  let modelLabel = m.display_name || m.id || "";
-  if (modelLabel && m.reasoning_level && !modelLabel.toLowerCase().includes(String(m.reasoning_level).toLowerCase())) {
-    modelLabel += ` (${m.reasoning_level})`;
-  }
+  const modelLabel = formatModelLabel(m.display_name || m.id || "", m.reasoning_level);
+  const speed = resolveSpeedBadge({
+    serviceTier: m.service_tier,
+    serviceTierName: m.service_tier_display_name,
+  });
   const cost = thread.usage && thread.usage.cost && typeof thread.usage.cost.total_cost_usd === "number"
     ? thread.usage.cost.total_cost_usd
     : undefined;
-  const tail = [];
-  if (modelLabel) tail.push(modelLabel);
-  if (cost != null) tail.push("$" + cost.toFixed(2));
+  const tailSpans = [];
+  const pushTail = (txt, color = dim) => {
+    if (!txt) return;
+    if (tailSpans.length) tailSpans.push(span(" ", dim));
+    tailSpans.push(span(txt, color));
+  };
+  pushTail(modelLabel, dim);
+  pushTail(speed, WAIT_HEX);
+  if (cost != null) pushTail("$" + cost.toFixed(2), dim);
 
   const cwd = (thread.workspace && thread.workspace.cwd) || "";
   const proj = cwd ? path.basename(cwd.replace(/[\\/]+$/, "")) : "";
@@ -118,13 +134,12 @@ function renderCodexTree(snapshot = {}, cfg = loadConfig(), nowMs = Date.now()) 
   const idBits = [];
   if (cfg.projectName && proj) idBits.push(proj);
   if (cfg.sessionId && sid) idBits.push("#" + sid.slice(0, cfg.sessionIdLen));
+  const idText = idBits.join(" ");
 
-  const info3Groups = [tail.join(" "), idBits.join(" ")].filter(Boolean);
   const row3Parts = [span(sprite.rows[2] + "  ", sprite.hex)];
-  info3Groups.forEach((txt, idx) => {
-    if (idx > 0) row3Parts.push(span("  ·  ", dim));
-    row3Parts.push(span(txt, dim));
-  });
+  if (tailSpans.length) row3Parts.push(...tailSpans);
+  if (tailSpans.length && idText) row3Parts.push(span("  ·  ", dim));
+  if (idText) row3Parts.push(span(idText, dim));
   const row3 = lineNode(row3Parts);
 
   return {
