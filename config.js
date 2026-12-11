@@ -10,7 +10,7 @@
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
-const { toolState, notificationState, agentInfo, clipName } = require("./hook-adapter");
+const { toolState, notificationState, agentInfo, clipName, brainConversationId } = require("./hook-adapter");
 
 const DEFAULTS = {
   name: "小螃蟹", // 称呼，用于通知标题
@@ -102,4 +102,4 @@ function loadConfig(argv = process.argv.slice(2), env = process.env) {
   return cfg;
 }
 
-module.exports = { loadConfig, DEFAULTS, toolState, notificationState, agentInfo, clipName };
+module.exports = { loadConfig, DEFAULTS, toolState, notificationState, agentInfo, clipName, brainConversationId };

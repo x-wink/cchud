@@ -247,4 +247,4 @@ function liveLock(event) {
   return undefined;
 }
 
-module.exports = { normalizeHook, hookClient, hookArgs, hookReply, identity, liveLock, toolState, notificationState, agentInfo, clipName };
+module.exports = { normalizeHook, hookClient, hookArgs, hookReply, identity, liveLock, toolState, notificationState, agentInfo, clipName, brainConversationId };

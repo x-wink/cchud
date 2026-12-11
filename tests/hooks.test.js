@@ -272,3 +272,111 @@ test("Rust 与 Node 对同一批夹具落盘一致", { skip: !binary }, (t) => {
   assert.equal(agyDelegated.stdout, '{"decision":"allow"}\n');
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "delegated-agy.json"), "utf8")).source, "antigravity");
 });
+
+test("hud.js 兼容 Antigravity statusLine:双配额组切换、实时姿态融合、update_steps 待办与不串读 Claude 登记", (t) => {
+  const dir = temporary(t);
+  const stateDir = path.join(dir, "states");
+  const claudeSessions = path.join(dir, "claude-sessions");
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(claudeSessions, { recursive: true });
+  const sid = "d7ee8195-6260-431f-be88-1a962ea7e54e";
+  fs.writeFileSync(
+    path.join(claudeSessions, "1.json"),
+    JSON.stringify({ sessionId: sid, name: "claude-leak", nameSource: "derived" }),
+  );
+  const transcript = path.join(dir, "brain", sid, ".system_generated", "logs", "transcript.jsonl");
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(
+    transcript,
+    JSON.stringify({
+      step_index: 2,
+      source: "model",
+      tool_calls: [{
+        name: "update_steps",
+        args: {
+          steps: JSON.stringify([
+            { status: "done", title: "第一步" },
+            { status: "in_progress", title: "第二步" },
+            { status: "pending", title: "第三步" },
+          ]),
+        },
+      }],
+    }) + "\n",
+  );
+
+  // 写入一条活动中的 run_command -> bash 钩子状态
+  writeState(
+    normalizeHook(
+      {
+        hookEventName: "PreToolUse",
+        conversationId: sid,
+        transcriptPath: transcript,
+        workspacePaths: ["/Users/mac/workspace/oxforge"],
+        toolCall: { id: "c1", name: "run_command" },
+      },
+      "antigravity",
+    ),
+    { ...cfg, stateDir },
+  );
+
+  const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+  const runHud = (payload) => {
+    const res = spawnSync(
+      process.execPath,
+      [path.resolve(__dirname, "../hud.js"), "--sessions-dir", claudeSessions],
+      {
+        input: JSON.stringify(payload),
+        encoding: "utf8",
+        env: { ...process.env, CCHUD_STATE_DIR: stateDir },
+      },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout;
+  };
+
+  const basePayload = {
+    product: "antigravity",
+    session_id: sid,
+    conversation_id: sid,
+    transcript_path: transcript,
+    workspace: { current_dir: "/Users/mac/workspace/oxforge", project_dir: "/Users/mac/workspace/oxforge" },
+    model: { id: "Gemini 4 Carbon (High)", display_name: "Gemini 4 Carbon (High)" },
+    context_window: { used_percentage: 14.2 },
+    quota: {
+      "gemini-5h": { remaining_fraction: 0.67, reset_in_seconds: 11700 },
+      "gemini-weekly": { remaining_fraction: 0.91, reset_in_seconds: 597600 },
+      "3p-5h": { remaining_fraction: 0.2, reset_in_seconds: 3600 },
+      "3p-weekly": { remaining_fraction: 0.6, reset_in_seconds: 172800 },
+    },
+    cost: { total_usd: 0.42 },
+    agent_state: "tool_use",
+  };
+
+  // 正例 1: Gemini 模型匹配 gemini-5h(33%) + gemini-weekly(9%)，钩子细分出 bash >_，尾行含 ✓1/3、$0.42 与 oxforge #d7ee8195
+  const lines1 = stripAnsi(runHud(basePayload)).trimEnd().split("\n");
+  assert.equal(lines1.length, 3);
+  assert.match(lines1[0], />_.*跑命令/);
+  assert.match(lines1[1], /ctx ▰▱▱▱▱▱ 14%/);
+  assert.match(lines1[1], /5h ▰▰▱▱▱▱ 33% ↻3h15m/);
+  assert.match(lines1[1], /7d ▰▱▱▱▱▱ 9% ↻6d22h/);
+  assert.match(lines1[2], /✓1\/3/);
+  assert.match(lines1[2], /Gemini 4 Carbon \(High\) \$0\.42/);
+  assert.match(lines1[2], /oxforge #d7ee8195/);
+  assert.doesNotMatch(lines1[2], /claude-leak/);
+
+  // 正例 2: 切到 Claude 模型时自动读取 3p-5h(80%) + 3p-weekly(40%)，tool_confirmation_pending 立即变黄等确认 !
+  const raw2 = runHud({
+    ...basePayload,
+    model: { id: "Claude Opus 5.5", display_name: "Claude Opus 5.5" },
+    tool_confirmation_pending: true,
+  });
+  assert.match(raw2, /\x1b\[38;2;250;204;21m/);
+  const lines2 = stripAnsi(raw2).trimEnd().split("\n");
+  assert.match(lines2[0], /!.*等确认/);
+  assert.match(lines2[1], /5h ▰▰▰▰▰▱ 80% ↻1h0m/);
+  assert.match(lines2[1], /7d ▰▰▱▱▱▱ 40% ↻2d0h/);
+
+  // 反例: agent_state 为 idle 时即使钩子档仍残留 bash(如刚按 Esc/Ctrl+C)，状态栏也立即回绿休息 zᶻ
+  const lines3 = stripAnsi(runHud({ ...basePayload, agent_state: "idle" })).trimEnd().split("\n");
+  assert.match(lines3[0], /zᶻ.*休息中/);
+});

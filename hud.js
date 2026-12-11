@@ -1,9 +1,9 @@
-// cchud — Claude Code 状态栏小兽
-// 由 Claude Code 的 statusLine 通过 stdin 传入会话 JSON，输出三行带颜色的状态。
+// cchud — Claude Code / Antigravity CLI 状态栏小兽
+// 由 statusLine 通过 stdin 传入会话 JSON，输出三行带颜色的状态。
 // 跨平台：node 读取，无平台相关代码。mac/Linux 见 hud.sh，Windows 见 README。
 // 多种状态（思考 / 跑命令 / 翻找 / 敲键盘 / 等确认 / 等你）的小兽姿态与文案可配置，见 config.js。
-// 状态来源两级：注册了 state.js 钩子时优先读其写入的实时状态（快且准），否则扫 transcript 推断。
-const { loadConfig, toolState, agentInfo } = require("./config");
+// 状态来源两级：注册了 pet-hook / state.js 钩子时优先读其写入的实时状态（快且准），否则结合 agent_state 或扫 transcript 推断。
+const { loadConfig, toolState, agentInfo, brainConversationId } = require("./config");
 const CFG = loadConfig();
 let s = "";
 process.stdin.setEncoding("utf8");
@@ -93,7 +93,7 @@ process.stdin.on("end", () => {
             .filter(([id]) => Number(id) >= batchStart)
             .map(([, status]) => ({ status }));
         for (let i = ls.length - 1; i >= 0; i--) {
-          if (ls[i].indexOf("TodoWrite") < 0) continue;
+          if (ls[i].indexOf("TodoWrite") < 0 && ls[i].indexOf("update_steps") < 0) continue;
           let o;
           try {
             o = JSON.parse(ls[i]);
@@ -101,9 +101,25 @@ process.stdin.on("end", () => {
             continue;
           }
           const c = o.message && o.message.content;
-          if (!Array.isArray(c)) continue;
-          const tw = c.find((x) => x && x.type === "tool_use" && x.name === "TodoWrite");
-          if (tw && tw.input && Array.isArray(tw.input.todos)) return tw.input.todos;
+          if (Array.isArray(c)) {
+            const tw = c.find((x) => x && x.type === "tool_use" && x.name === "TodoWrite");
+            if (tw && tw.input && Array.isArray(tw.input.todos)) return tw.input.todos;
+          }
+          // Antigravity transcript: tool_calls 里的 update_steps 每次携带完整步骤快照（args.steps 为 JSON 字符串或数组）
+          if (Array.isArray(o.tool_calls)) {
+            const us = [...o.tool_calls].reverse().find((x) => x && x.name === "update_steps");
+            if (us && us.args && us.args.steps != null) {
+              let steps = us.args.steps;
+              if (typeof steps === "string") {
+                try { steps = JSON.parse(steps); } catch (e) { steps = null; }
+              }
+              if (Array.isArray(steps)) {
+                return steps.map((st) => ({
+                  status: st && (st.status === "done" || st.status === "skipped" || st.status === "completed") ? "completed" : "pending",
+                }));
+              }
+            }
+          }
         }
         return null;
       };
@@ -203,13 +219,39 @@ process.stdin.on("end", () => {
   //   ② 秒取消毫无痕迹 —— 沿用 IDLE_AFTER_MS:提交事件悬挂超时且 transcript 也毫无动静,回 idle。
   //   ③ transcript 明显比 hook 新(如钩子中途被卸载) → 视为 hook 已失联,整体退回 transcript 推断。
   const HOOK_STALE_MS = 600000; // transcript 比 hook 状态新出这么多 → 判定钩子失联(10 分钟)
+  function readLiveCall(sid) {
+    if (!sid) return null;
+    try {
+      const fs = require("fs");
+      const path = require("path");
+      const dir = path.join(CFG.stateDir, sid + ".calls");
+      let best = null, bestMtime = -1;
+      for (const f of fs.readdirSync(dir)) {
+        if (f.endsWith(".done")) continue;
+        const fp = path.join(dir, f);
+        const mt = fs.statSync(fp).mtimeMs;
+        const st = fs.readFileSync(fp, "utf8").trim();
+        if (st && mt >= bestMtime) {
+          best = st;
+          bestMtime = mt;
+        }
+      }
+      return best;
+    } catch (e) {}
+    return null;
+  }
   function readHookState(sid) {
     if (!sid) return null;
     try {
       const fs = require("fs");
       const path = require("path");
       const o = JSON.parse(fs.readFileSync(path.join(CFG.stateDir, sid + ".json"), "utf8"));
-      return o && o.state && o.ts ? o : null;
+      if (!o || !o.state || !o.ts) return null;
+      if (o.event === "PostToolUse" || o.event === "PostToolUseFailure") {
+        const live = readLiveCall(sid);
+        if (live) o.state = live;
+      }
+      return o;
     } catch (e) {}
     return null;
   }
@@ -260,27 +302,81 @@ process.stdin.on("end", () => {
     return hook.state;
   }
 
+  function resolveAgyState(tp, sid) {
+    if (process.env.HUD_FAKE_STATE) return inferState(tp);
+    if (j.tool_confirmation_pending || j.agent_state === "reviewing") return "wait";
+    if (j.agent_state === "idle" || j.agent_state === "error") return "idle";
+    const hook = readHookState(sid);
+    let mt = 0;
+    try {
+      if (tp) mt = require("fs").statSync(tp).mtimeMs;
+    } catch (e) {}
+    const freshHook = hook && (!mt || mt - hook.ts <= HOOK_STALE_MS);
+    if (j.agent_state === "working" || j.agent_state === "tool_use" || j.agent_state === "initializing") {
+      return freshHook && hook.state !== "idle" ? hook.state : "think";
+    }
+    return freshHook ? hook.state : "idle";
+  }
+
+  function resolveQuotaLimits(payload) {
+    if (payload.rate_limits) {
+      const fh = payload.rate_limits.five_hour || {};
+      const sd = payload.rate_limits.seven_day || {};
+      return {
+        five: fh.used_percentage,
+        fiveR: fmtT(fh.resets_at),
+        seven: sd.used_percentage,
+        sevenR: fmtT(sd.resets_at),
+      };
+    }
+    const quota = payload.quota;
+    if (!quota || typeof quota !== "object") return {};
+    const modelKey = String(((payload.model || {}).id || (payload.model || {}).display_name || "")).toLowerCase();
+    const prefer3p = /\b(claude|gpt|o[134]|sonnet|opus|haiku)\b|^3p[-_]/i.test(modelKey);
+    const prefixes = prefer3p ? ["3p-", "claude-", "gemini-"] : ["gemini-", "3p-"];
+    const valid = (b) => b && !b.disabled && typeof b.remaining_fraction === "number";
+    const pickBucket = (suffixes, pattern) => {
+      for (const p of prefixes) {
+        for (const sf of suffixes) {
+          if (valid(quota[p + sf])) return quota[p + sf];
+        }
+      }
+      for (const [k, b] of Object.entries(quota)) {
+        if (pattern.test(k) && valid(b)) return b;
+      }
+      return null;
+    };
+    const toLimit = (b) => {
+      if (!b) return { used: undefined, reset: "" };
+      const used = Math.max(0, Math.min(100, (1 - b.remaining_fraction) * 100));
+      const resetTs = typeof b.reset_in_seconds === "number" && b.reset_in_seconds > 0
+        ? Date.now() + b.reset_in_seconds * 1000
+        : (b.reset_time ? Date.parse(b.reset_time) : 0);
+      return { used, reset: fmtT(resetTs) };
+    };
+    const fh = toLimit(pickBucket(["5h", "five_hour", "five-hour"], /(^|[-_])(5h|five[-_]?hour)$/i));
+    const sd = toLimit(pickBucket(["weekly", "7d", "seven_day", "seven-day"], /(^|[-_])(weekly|7d|seven[-_]?day)$/i));
+    return { five: fh.used, fiveR: fh.reset, seven: sd.used, sevenR: sd.reset };
+  }
+
+  const isAgy = j.product === "antigravity" || Boolean(j.quota || j.agent_state || j.conversation_id);
   const cw = j.context_window || {};
   let ctx = cw.used_percentage;
   if (ctx == null && cw.context_window_size && cw.total_input_tokens != null)
     ctx = (cw.total_input_tokens / cw.context_window_size) * 100;
-  const fh = (j.rate_limits || {}).five_hour || {},
-    sd = (j.rate_limits || {}).seven_day || {};
-  const five = fh.used_percentage,
-    fiveR = fmtT(fh.resets_at);
-  const seven = sd.used_percentage,
-    sevenR = fmtT(sd.resets_at);
+  const { five, fiveR, seven, sevenR } = resolveQuotaLimits(j);
   const model = (j.model || {}).display_name || "";
-  const cost = (j.cost || {}).total_cost_usd,
+  const rawCost = (j.cost || {}).total_cost_usd != null ? j.cost.total_cost_usd : (j.cost || {}).total_usd;
+  const cost = typeof rawCost === "number" ? rawCost : undefined,
     dur = fmtD((j.cost || {}).total_duration_ms);
   const tp = j.transcript_path,
     todos = readTodos(tp);
 
-  // 会话 id:statusLine JSON 未必带 session_id,退用 transcript 文件名(即会话 id),与 state.js 同款过滤
+  // 会话 id:兼容 session_id / conversation_id,退用 brain/<id> 或 transcript 文件名
   const sid = String(
-    j.session_id || (tp ? require("path").basename(tp, ".jsonl") : ""),
+    j.session_id || j.conversation_id || brainConversationId(tp) || (tp ? require("path").basename(tp, ".jsonl") : ""),
   ).replace(/[^\w.-]/g, "");
-  const state = resolveState(tp, sid);
+  const state = isAgy ? resolveAgyState(tp, sid) : resolveState(tp, sid);
   // 小兽姿态表:基底=初始「忙碌」站立形象。部位:眼=row1 的 ▛▜ 下角负空间、手=row2 两端 ▝▘、脚=row3。
   //   每个忙态只改一处:bash 改脚(两双筷子张开跑);read 改眼(row1 眼洞瞪大 ▀▀);edit 改手(row2 两端下压敲)。
   //   idle 用初始「休息」蜷缩形象。头顶 badge:think ?(思考,含兜底) / bash >_ / read ⌕ / edit I(输入光标) / idle zᶻ(art 右侧独立区,带间隔)。
@@ -338,7 +434,7 @@ process.stdin.on("end", () => {
   // 项目名取 workspace.project_dir 的目录名（cd 进子目录时不变，比 cwd 稳定），退回 cwd 与 notify.js 一致。
   const projDir = (j.workspace || {}).project_dir || j.cwd || "";
   const proj = projDir ? require("path").basename(projDir) : "";
-  const agent = (CFG.sessionName && agentInfo(sid, CFG.sessionsDir)) || {};
+  const agent = (!isAgy && CFG.sessionName && agentInfo(sid, CFG.sessionsDir)) || {};
   const idBits = [];
   if (agent.derived && agent.name) {
     idBits.push(agent.name + (CFG.sessionRef && agent.ref ? " [" + agent.ref + "]" : ""));
