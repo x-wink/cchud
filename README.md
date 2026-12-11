@@ -2,9 +2,7 @@
 
 > Claude Code 状态栏小兽 —— 一只会随状态切换姿势的像素小兽，外加上下文 / 用量 / 模型 / 花费一目了然。
 
-`cchud` 是给 [Claude Code](https://claude.com/claude-code) 与 [Antigravity CLI (`agy`)](https://antigravity.google) 用的 `statusLine` 脚本。它从 stdin 读取宿主传入的会话 JSON，输出三行带颜色的终端状态栏。
-
-实时状态源与桌面通知同时支持 **Claude Code / Codex / Antigravity**，三端共用同一状态目录和七态契约；终端状态栏支持 **Claude Code / Antigravity CLI**。
+`cchud` 是给 **Claude Code / Codex / Antigravity CLI (`agy`)** 三端共用的状态栏像素小兽：三端共用同一状态目录、七态契约、实时通知与三行终端状态栏（忙碌态默认按客户端配色：Claude 陶土橙 `#d97757`、Codex 亮白 `#f4f4f5`、Antigravity 蓝紫 `#818cf8`；休息绿 `#4ade80`；等确认黄 `#facc15`）。
 
 ## 效果
 
@@ -139,6 +137,22 @@ Codex 新开会话后需要在 **`/hooks` 审查并信任**这些钩子，否则
 Codex 的 `PermissionRequest` 表示进入审批流程，其他 Hook 可能自动放行；这时 `wait` 可能短暂出现，后续工具结束事件会解除。同步输入工具 `request_user_input` 会提示需要处理，异步提问不算阻断。托管网页搜索不发工具 Hook，不能保证显示 `web`；经 shell 读文件仍显示 `bash`。`SessionStart` 的 `compact` 来源表示轮内压缩后继续，保持 `think`。子代理结束不算主会话答完。会话身份显示项目名与 `Codex #短id`，不读取 Claude 的会话登记。
 
 直接关闭终端窗口可能来不及运行 `SessionEnd`。适配层在检测到 Codex 写者锁时把可选 `live_lock` 凭据写入状态，桌宠在共享后台卸载会话并释放锁后退场。Codex 0.172.0 默认在最后一个订阅者离开且会话空闲 60 秒后卸载。详见 [会话活性说明](docs/roadmaps/session-liveness.md)。
+
+Codex `0.171.0+` 同样支持通过实验特性 `tui_extensions_statusline` 挂载同款三行小兽状态栏（`codex-hud.js`，常驻本地 stdio MCP 提供方，亮白色小兽 + `ctx / 5h / 7d` 双窗口限额 + `pet-hook` 实时动作）。在 `~/.codex/config.toml` 中加入：
+
+```toml
+[features]
+tui_extensions_statusline = true
+
+[tui]
+status_line_provider = { server = "cchud", tool = "statusline" }
+
+[mcp_servers.cchud]
+command = "node"
+args = ["/path/to/cchud/codex-hud.js"]
+```
+
+重启 Codex 后即自动显示（也可在 `/statusline` → `Choose a status line provider` 中查看或切换）。
 
 如需桌面通知，在 Codex 的 `hooks.json` 已有 `hooks` 下合并下列条目，保留 `setup` 写入的状态钩子。通知仍需 Node：
 
@@ -293,6 +307,9 @@ Claude Code 的 `Notification` 钩子并不只在「需要你」时触发，它�
 | `busyLabel`  | `吭哧吭哧 …`        | 状态栏「忙碌」文本            |
 | `idleLabel`  | `zᶻ  ✓ 等你`        | 状态栏「等你」文本            |
 | `waitLabel`  | `等确认 …`          | 状态栏「等授权/等输入」文本（需注册[实时状态源](#实时状态源hooks可选)） |
+| `claudeColor`| `#d97757`           | Claude Code 忙碌态小兽颜色（陶土橙） |
+| `codexColor` | `#f4f4f5`           | Codex 忙碌态小兽颜色（亮白）  |
+| `agyColor`   | `#818cf8`           | Antigravity 忙碌态小兽颜色（蓝紫） |
 | `doneTitle`  | `{name} · 等你了`   | 通知标题（答完）              |
 | `doneBody`   | `答完了，回来看看 ✓`| 通知正文（答完）              |
 | `needTitle`  | `{name} · 需要你`   | 通知标题（需要授权/等待输入） |

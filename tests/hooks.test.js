@@ -352,8 +352,10 @@ test("hud.js 兼容 Antigravity statusLine:双配额组切换、实时姿态融�
     agent_state: "tool_use",
   };
 
-  // 正例 1: Gemini 模型匹配 gemini-5h(33%) + gemini-weekly(9%)，钩子细分出 bash >_，尾行含 ✓1/3、$0.42 与 oxforge #d7ee8195
-  const lines1 = stripAnsi(runHud(basePayload)).trimEnd().split("\n");
+  // 正例 1: Gemini 模型匹配 gemini-5h(33%) + gemini-weekly(9%)，钩子细分出 bash >_，小兽为蓝紫色 #818cf8，尾行含 ✓1/3、$0.42 与 oxforge #d7ee8195
+  const raw1 = runHud(basePayload);
+  assert.match(raw1, /\x1b\[38;2;129;140;248m/, "Antigravity 忙碌态应为蓝紫色 #818cf8");
+  const lines1 = stripAnsi(raw1).trimEnd().split("\n");
   assert.equal(lines1.length, 3);
   assert.match(lines1[0], />_.*跑命令/);
   assert.match(lines1[1], /ctx ▰▱▱▱▱▱ 14%/);
@@ -363,6 +365,18 @@ test("hud.js 兼容 Antigravity statusLine:双配额组切换、实时姿态融�
   assert.match(lines1[2], /Gemini 4 Carbon \(High\) \$0\.42/);
   assert.match(lines1[2], /oxforge #d7ee8195/);
   assert.doesNotMatch(lines1[2], /claude-leak/);
+
+  // Claude 默认忙碌态保持陶土橙 #d97757
+  const claudeRaw = spawnSync(
+    process.execPath,
+    [path.resolve(__dirname, "../hud.js")],
+    {
+      input: JSON.stringify({ model: { display_name: "Opus" } }),
+      encoding: "utf8",
+      env: { ...process.env, HUD_FAKE_STATE: "think" },
+    },
+  ).stdout;
+  assert.match(claudeRaw, /\x1b\[38;2;217;119;87m/, "Claude 忙碌态应保持陶土橙 #d97757");
 
   // 正例 2: 切到 Claude 模型时自动读取 3p-5h(80%) + 3p-weekly(40%)，tool_confirmation_pending 立即变黄等确认 !
   const raw2 = runHud({
@@ -377,6 +391,128 @@ test("hud.js 兼容 Antigravity statusLine:双配额组切换、实时姿态融�
   assert.match(lines2[1], /7d ▰▰▱▱▱▱ 40% ↻2d0h/);
 
   // 反例: agent_state 为 idle 时即使钩子档仍残留 bash(如刚按 Esc/Ctrl+C)，状态栏也立即回绿休息 zᶻ
-  const lines3 = stripAnsi(runHud({ ...basePayload, agent_state: "idle" })).trimEnd().split("\n");
+  const raw3 = runHud({ ...basePayload, agent_state: "idle" });
+  assert.match(raw3, /\x1b\[38;2;74;222;128m/);
+  const lines3 = stripAnsi(raw3).trimEnd().split("\n");
   assert.match(lines3[0], /zᶻ.*休息中/);
+});
+
+test("codex-hud.js 实现 Codex MCP 状态栏协议:亮白小兽、双窗口限额、钩子细分动作与状态压制", (t) => {
+  const dir = temporary(t);
+  const stateDir = path.join(dir, "states");
+  fs.mkdirSync(stateDir, { recursive: true });
+  const sid = "01a2632d-acb2-77e0-860c-42ebe0f34ba7";
+
+  // 写入一条 Codex apply_patch -> edit 钩子状态
+  writeState(
+    normalizeHook(
+      {
+        hook_event_name: "PreToolUse",
+        session_id: sid,
+        cwd: "/Users/mac/workspace/oxforge",
+        tool_name: "apply_patch",
+        tool_use_id: "call-patch-1",
+      },
+      "codex",
+    ),
+    { ...cfg, stateDir },
+  );
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const makeSnapshot = (runState) => ({
+    account: {
+      rate_limits: [
+        {
+          limit_id: "codex",
+          limit_name: "Codex",
+          primary_limit: { used_percent: 45.2, window_minutes: 300, resets_at: nowSec + 7200 },
+          secondary_limit: { used_percent: 18.4, window_minutes: 10080, resets_at: nowSec + 5 * 86400 },
+        },
+      ],
+    },
+    thread: {
+      id: sid,
+      name: null,
+      agent: { state: runState },
+      model: { display_name: "gpt-6.2-sol", provider: "openai", reasoning_level: "high" },
+      workspace: { cwd: "/Users/mac/workspace/oxforge" },
+      usage: {
+        context: { used_percentage: 32.1, context_window_size: 1000000, used_tokens: 321000 },
+        cost: { total_cost_usd: 0.85 },
+      },
+    },
+  });
+
+  const requests = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+    { jsonrpc: "2.0", method: "notifications/initialized" }, // 无 id 通知不应产生回包
+    { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+    {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "resources/read",
+      params: { uri: "ui://cchud/footer", _meta: { "com.openai/codex-statusline-state": makeSnapshot("working") } },
+    },
+    {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "resources/read",
+      params: { uri: "ui://cchud/footer", _meta: { "com.openai/codex-statusline-state": makeSnapshot("waiting") } },
+    },
+    {
+      jsonrpc: "2.0",
+      id: 5,
+      method: "resources/read",
+      params: { uri: "ui://cchud/footer", _meta: { "com.openai/codex-statusline-state": makeSnapshot("ready") } },
+    },
+    {
+      jsonrpc: "2.0",
+      id: 6,
+      method: "resources/read",
+      params: { uri: "ui://unknown/footer" },
+    },
+  ];
+
+  const proc = spawnSync(process.execPath, [path.resolve(__dirname, "../codex-hud.js")], {
+    input: requests.map((r) => JSON.stringify(r)).join("\n") + "\n",
+    encoding: "utf8",
+    env: { ...process.env, CCHUD_STATE_DIR: stateDir },
+  });
+  assert.equal(proc.status, 0, proc.stderr);
+  assert.equal(proc.stderr, "");
+
+  const replies = proc.stdout.trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(replies.length, 6, "6 条带 id 请求对应 6 条回包,通知不回包");
+  assert.equal(replies[0].result.serverInfo.name, "cchud");
+  assert.equal(replies[1].result.tools[0]._meta["openai/ui"].entrypoints[0].resourceUri, "ui://cchud/footer");
+
+  const flattenText = (node) => {
+    if (typeof node === "string") return node;
+    if (!node || !Array.isArray(node.children)) return "";
+    return node.children.map(flattenText).join("");
+  };
+
+  // id=3: working + apply_patch 钩子 => 亮白色 #f4f4f5 的 edit 姿态(I 敲键盘) + ctx/5h/7d + 模型推理档位
+  const treeWorking = JSON.parse(replies[2].result.contents[0].text);
+  assert.equal(treeWorking.type, "col");
+  assert.equal(treeWorking.props.gap, 0);
+  assert.equal(treeWorking.children.length, 3);
+  assert.equal(treeWorking.children[0].children[0].props.color, "#f4f4f5");
+  const textWorking = treeWorking.children.map(flattenText);
+  assert.match(textWorking[0], /I.*敲键盘/);
+  assert.match(textWorking[1], /ctx ▰▰▱▱▱▱ 32%.*5h ▰▰▰▱▱▱ 45% ↻2h0m.*7d ▰▱▱▱▱▱ 18% ↻5d0h/);
+  assert.match(textWorking[2], /gpt-6\.2-sol \(high\) \$0\.85  ·  oxforge #01a2632d/);
+
+  // id=4: waiting => 黄色 #facc15 等确认 !
+  const treeWaiting = JSON.parse(replies[3].result.contents[0].text);
+  assert.equal(treeWaiting.children[0].children[0].props.color, "#facc15");
+  assert.match(flattenText(treeWaiting.children[0]), /!.*等确认/);
+
+  // id=5: 反例 ready => 即使钩子档仍是 edit,状态栏立即回绿色 #4ade80 休息 zᶻ
+  const treeReady = JSON.parse(replies[4].result.contents[0].text);
+  assert.equal(treeReady.children[0].children[0].props.color, "#4ade80");
+  assert.match(flattenText(treeReady.children[0]), /zᶻ.*休息中/);
+
+  // id=6: 反例 非法 URI 返回 -32602
+  assert.equal(replies[5].error.code, -32602);
 });
