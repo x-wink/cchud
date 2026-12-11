@@ -12,6 +12,7 @@ const {
   levelAnsi,
   fmtT,
   fmtD,
+  fmtCtxLimit,
   formatModelLabel,
   resolveSpeedBadge,
   readHookRecord,
@@ -279,6 +280,7 @@ process.stdin.on("end", () => {
   let ctx = cw.used_percentage;
   if (ctx == null && cw.context_window_size && cw.total_input_tokens != null)
     ctx = (cw.total_input_tokens / cw.context_window_size) * 100;
+  const ctxCap = fmtCtxLimit(cw.context_window_size);
   const { five, fiveR, seven, sevenR } = resolveQuotaLimits(j);
   const modelObj = j.model || {};
   const effortLevel = (j.effort && j.effort.level) || modelObj.effort || "";
@@ -308,14 +310,14 @@ process.stdin.on("end", () => {
   const label = lc + sprite.label + R;
 
   const sep = "  " + D + "·" + R + "  ";
-  const seg = (name, p, reset) => {
+  const seg = (name, p, note) => {
     const v = Math.round(p);
-    return levelAnsi(v) + name + " " + bar(v) + " " + v + "%" + R + (reset ? " " + D + "↻" + reset + R : "");
+    return levelAnsi(v) + name + " " + bar(v) + " " + v + "%" + R + (note ? " " + D + note + R : "");
   };
   const segs = [];
-  if (ctx != null) segs.push(seg("ctx", ctx, ""));
-  if (five != null) segs.push(seg("5h", five, fiveR));
-  if (seven != null) segs.push(seg("7d", seven, sevenR));
+  if (ctx != null) segs.push(seg("ctx", ctx, ctxCap));
+  if (five != null) segs.push(seg("5h", five, fiveR ? "↻" + fiveR : ""));
+  if (seven != null) segs.push(seg("7d", seven, sevenR ? "↻" + sevenR : ""));
   const info2 = segs.join(sep);
 
   const todoDone = todos ? todos.filter((t) => t && t.status === "completed").length : 0;

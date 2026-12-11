@@ -88,6 +88,20 @@ function fmtD(ms) {
   return m >= 60 ? Math.floor(m / 60) + "h" + (m % 60) + "m" : m + "m";
 }
 
+function fmtCtxLimit(tokens) {
+  if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens <= 0) return "";
+  if (tokens % 1048576 === 0) return tokens / 1048576 + "M";
+  if (tokens >= 1000000) {
+    const m = Math.round((tokens / 1000000) * 10) / 10;
+    return (Number.isInteger(m) ? String(m) : m.toFixed(1)) + "M";
+  }
+  if (tokens >= 1000) {
+    const k = tokens % 1024 === 0 && tokens % 1000 !== 0 ? tokens / 1024 : Math.round(tokens / 1000);
+    return k + "k";
+  }
+  return String(Math.round(tokens));
+}
+
 function formatModelLabel(displayName, effortLevel) {
   const base = String(displayName || "").trim();
   const effort = String(effortLevel || "").trim();
@@ -153,6 +167,7 @@ module.exports = {
   levelHex,
   fmtT,
   fmtD,
+  fmtCtxLimit,
   formatModelLabel,
   resolveSpeedBadge,
   readHookRecord,

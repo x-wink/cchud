@@ -341,7 +341,7 @@ test("hud.js 兼容 Antigravity statusLine:双配额组切换、实时姿态融�
     transcript_path: transcript,
     workspace: { current_dir: "/Users/mac/workspace/oxforge", project_dir: "/Users/mac/workspace/oxforge" },
     model: { id: "Gemini 4 Carbon (High)", display_name: "Gemini 4 Carbon (High)" },
-    context_window: { used_percentage: 14.2 },
+    context_window: { used_percentage: 14.2, context_window_size: 1048576 },
     quota: {
       "gemini-5h": { remaining_fraction: 0.67, reset_in_seconds: 11700 },
       "gemini-weekly": { remaining_fraction: 0.91, reset_in_seconds: 597600 },
@@ -358,7 +358,7 @@ test("hud.js 兼容 Antigravity statusLine:双配额组切换、实时姿态融�
   const lines1 = stripAnsi(raw1).trimEnd().split("\n");
   assert.equal(lines1.length, 3);
   assert.match(lines1[0], />_.*跑命令/);
-  assert.match(lines1[1], /ctx ▰▱▱▱▱▱ 14%/);
+  assert.match(lines1[1], /ctx ▰▱▱▱▱▱ 14% 1M/);
   assert.match(lines1[1], /5h ▰▰▱▱▱▱ 33% ↻3h15m/);
   assert.match(lines1[1], /7d ▰▱▱▱▱▱ 9% ↻6d22h/);
   assert.match(lines1[2], /✓1\/3/);
@@ -373,6 +373,7 @@ test("hud.js 兼容 Antigravity statusLine:双配额组切换、实时姿态融�
     {
       input: JSON.stringify({
         model: { display_name: "Opus 5.5" },
+        context_window: { used_percentage: 25, context_window_size: 200000 },
         fast_mode: true,
         effort: { level: "high" },
         cost: { total_cost_usd: 1.5 },
@@ -383,6 +384,7 @@ test("hud.js 兼容 Antigravity statusLine:双配额组切换、实时姿态融�
   ).stdout;
   assert.match(claudeRaw, /\x1b\[38;2;217;119;87m/, "Claude 忙碌态应保持陶土橙 #d97757");
   assert.match(claudeRaw, /\x1b\[38;2;250;204;21m⚡/, "Claude fast_mode 应亮黄色闪电");
+  assert.match(stripAnsi(claudeRaw), /ctx ▰▰▱▱▱▱ 25% 200k/);
   assert.match(stripAnsi(claudeRaw), /Opus 5\.5 \(high\) ⚡ \$1\.50/);
 
   // Antigravity 无括号模型名自动补 model.effort，且显示 Shift+Tab 的 cycle_mode (auto/plan)
@@ -523,7 +525,7 @@ test("codex-hud.js 实现 Codex MCP 状态栏协议:亮白小兽、双窗口限�
   assert.equal(treeWorking.children[0].children[0].props.color, "#f4f4f5");
   const textWorking = treeWorking.children.map(flattenText);
   assert.match(textWorking[0], /I.*敲键盘/);
-  assert.match(textWorking[1], /ctx ▰▰▱▱▱▱ 32%.*5h ▰▰▰▱▱▱ 45% ↻2h0m.*7d ▰▱▱▱▱▱ 18% ↻5d0h/);
+  assert.match(textWorking[1], /ctx ▰▰▱▱▱▱ 32% 1M.*5h ▰▰▰▱▱▱ 45% ↻2h0m.*7d ▰▱▱▱▱▱ 18% ↻5d0h/);
   assert.match(textWorking[2], /gpt-6\.2-sol \(high\) \$0\.85  ·  oxforge #01a2632d/);
 
   // id=4: waiting + priority(Fast) => 黄色 #facc15 等确认 !，尾行带亮黄闪电 ⚡

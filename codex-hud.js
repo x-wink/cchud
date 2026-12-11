@@ -9,6 +9,7 @@ const {
   bar,
   levelHex,
   fmtT,
+  fmtCtxLimit,
   formatModelLabel,
   resolveSpeedBadge,
   readHookRecord,
@@ -90,18 +91,19 @@ function renderCodexTree(snapshot = {}, cfg = loadConfig(), nowMs = Date.now()) 
   if (ctx == null && cx.context_window_size && cx.used_tokens != null) {
     ctx = (cx.used_tokens / cx.context_window_size) * 100;
   }
+  const ctxCap = fmtCtxLimit(cx.context_window_size);
   const { five, fiveR, seven, sevenR } = resolveCodexLimits(snapshot.account, nowMs);
   const row2Parts = [span(sprite.rows[1] + "  ", sprite.hex)];
   const metricGroups = [];
-  const pushMetric = (name, p, reset) => {
+  const pushMetric = (name, p, note) => {
     const v = Math.round(p);
     const items = [span(`${name} ${bar(v)} ${v}%`, levelHex(v))];
-    if (reset) items.push(span(` ↻${reset}`, dim));
+    if (note) items.push(span(` ${note}`, dim));
     metricGroups.push(items);
   };
-  if (ctx != null) pushMetric("ctx", ctx, "");
-  if (five != null) pushMetric("5h", five, fiveR);
-  if (seven != null) pushMetric("7d", seven, sevenR);
+  if (ctx != null) pushMetric("ctx", ctx, ctxCap);
+  if (five != null) pushMetric("5h", five, fiveR ? `↻${fiveR}` : "");
+  if (seven != null) pushMetric("7d", seven, sevenR ? `↻${sevenR}` : "");
   metricGroups.forEach((group, idx) => {
     if (idx > 0) row2Parts.push(span("  ·  ", dim));
     row2Parts.push(...group);
