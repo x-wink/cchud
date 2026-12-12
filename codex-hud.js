@@ -156,7 +156,7 @@ function respond(method, params = {}, cfg = loadConfig()) {
     return {
       protocolVersion: "2025-06-18",
       capabilities: { tools: {}, resources: {} },
-      serverInfo: { name: "cchud", version: "0.2.0" },
+      serverInfo: { name: "cchud", version: "0.3.0" },
     };
   }
   if (method === "ping") return {};

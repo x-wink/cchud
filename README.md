@@ -180,7 +180,7 @@ pet-hook setup --client antigravity
 # 卸载 Antigravity：pet-hook setup --client antigravity --uninstall
 ```
 
-Antigravity 的 `hooks.json` 顶层是命名钩子集，`setup` 只维护其中的 `"pet-hook"` 条目，保留同一文件里的其他钩子集：
+Antigravity 的 `hooks.json` 顶层是命名钩子集，`setup` 只维护其中的 `"pet-hook"` 条目，保留同一文件里的其他钩子集（Antigravity 接入需要 `pet-hook 0.3.0` 或更新版本）：
 
 - `SessionStart`、`PreInvocation`、`Stop` 为扁平 handler 数组；`PreToolUse`、`PostToolUse` 带 `matcher: "*"` 分组包装。
 - Antigravity 同步执行钩子并用 protojson 解析 stdout：`--client antigravity` 对 `PreToolUse` 输出 `{"decision":"allow"}`（交回后续钩子与默认权限策略，不绕过授权门禁），其余事件输出 `{}`。
