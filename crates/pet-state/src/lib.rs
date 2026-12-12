@@ -229,7 +229,7 @@ mod tests {
         let dead = root.join("released.lock");
         std::fs::write(&dead, "").unwrap();
         let table = root.join("owners.json");
-        let mut record = Record {
+        let record = Record {
             live_lock: dead.display().to_string(),
             live_owners: table.display().to_string(),
             transcript: "expected".into(),
@@ -242,6 +242,7 @@ mod tests {
         assert_eq!(session_alive(&record), None);
         #[cfg(unix)]
         {
+            let mut record = record;
             record.live_owners = dead.join("cannot-be-a-child.json").display().to_string();
             assert_eq!(session_alive(&record), None, "检查错误不能当作前台退出");
         }

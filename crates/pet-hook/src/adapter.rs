@@ -526,8 +526,17 @@ mod tests {
     #[test]
     fn codex_live_lock_is_discovered_from_transcript_root_and_kept_for_late_events() {
         let root = std::env::temp_dir().join(format!("pet-hook-live-{}", std::process::id()));
-        let transcript = root.join("custom-home/sessions/2026/10/31/rollout.jsonl");
-        let lock = root.join("custom-home/thread-writer-locks/session.lock");
+        let transcript = root
+            .join("custom-home")
+            .join("sessions")
+            .join("2026")
+            .join("10")
+            .join("31")
+            .join("rollout.jsonl");
+        let lock = root
+            .join("custom-home")
+            .join("thread-writer-locks")
+            .join("session.lock");
         std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
         let input = serde_json::json!({"hook_event_name":"PermissionRequest", "session_id":"session", "transcript_path":transcript});
         let event = normalize(Client::Codex, &input).unwrap();
@@ -549,8 +558,8 @@ mod tests {
             "锁已删掉的迟到事件仍可判结束"
         );
         let mut previous = late;
-        previous.live_owners = states.join(".owners/session.json").display().to_string();
-        previous.live_lock = states.join(".clients/terminal.lock").display().to_string();
+        previous.live_owners = states.join(".owners").join("session.json").display().to_string();
+        previous.live_lock = states.join(".clients").join("terminal.lock").display().to_string();
         std::fs::write(&path, serde_json::to_vec(&previous).unwrap()).unwrap();
         crate::hook::run(&event, &states, 1002);
         let migrated: pet_state::Record =
@@ -563,9 +572,17 @@ mod tests {
     #[test]
     fn antigravity_presence_lock_and_stdout_protocol_work_across_events() {
         let root = std::env::temp_dir().join(format!("pet-hook-agy-live-{}", std::process::id()));
-        let transcript =
-            root.join("antigravity-cli/brain/conv-123/.system_generated/logs/transcript.jsonl");
-        let lock = root.join("antigravity-cli/presence/conv-123.lock");
+        let transcript = root
+            .join("antigravity-cli")
+            .join("brain")
+            .join("conv-123")
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        let lock = root
+            .join("antigravity-cli")
+            .join("presence")
+            .join("conv-123.lock");
         std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
         let pre_tool = serde_json::json!({
             "hookEventName": "PreToolUse",

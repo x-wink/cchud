@@ -354,7 +354,12 @@ mod tests {
         });
         let mut value = original.clone();
         let cmd = client_command(Path::new(EXE), Client::Antigravity);
-        assert_eq!(cmd, format!("{EXE} --client antigravity"));
+        let expected = if cfg!(windows) {
+            format!("\"{EXE}\" --client antigravity")
+        } else {
+            format!("{EXE} --client antigravity")
+        };
+        assert_eq!(cmd, expected);
 
         let report = apply_for(&mut value, &cmd, false, Client::Antigravity).unwrap();
         assert_eq!(report.added.len(), 5);
@@ -395,7 +400,12 @@ mod tests {
         let original = json!({"description":"用户钩子","hooks":{"Stop":[{"hooks":[{"type":"command","command":"node notify.js --client codex"}]}]}});
         let mut value = original.clone();
         let cmd = client_command(Path::new(EXE), Client::Codex);
-        assert_eq!(cmd, format!("{EXE} --client codex"));
+        let expected = if cfg!(windows) {
+            format!("& '{EXE}' --client codex")
+        } else {
+            format!("{EXE} --client codex")
+        };
+        assert_eq!(cmd, expected);
         let report = apply_for(&mut value, &cmd, false, Client::Codex).unwrap();
         assert_eq!(report.added.len(), 8);
         assert!(value["hooks"].get("Notification").is_none());
@@ -680,7 +690,8 @@ mod tests {
         run(&real, exe).unwrap();
         let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(written["theme"], "dark");
-        assert_eq!(events_pointing_to(&written, EXE).len(), 9);
+        let cmd = client_command(exe, Client::Claude);
+        assert_eq!(events_pointing_to(&written, &cmd).len(), 9);
         assert_eq!(
             std::fs::read_to_string(dir.join("settings.json.bak")).unwrap(),
             "{\n  \"theme\": \"dark\"\n}\n"
