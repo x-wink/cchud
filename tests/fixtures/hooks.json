@@ -728,6 +728,35 @@
     "expected": null
   },
   {
+    "name": "Antigravity 仅带 rootConversationId 的子代理忽略",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "child-session",
+      "rootConversationId": "root-session",
+      "cwd": "/workspace/demo",
+      "hookEventName": "Stop",
+      "fullyIdle": true
+    },
+    "expected": null
+  },
+  {
+    "name": "Antigravity 顶层会话自身 rootConversationId 不误滤",
+    "client": "antigravity",
+    "input": {
+      "conversationId": "test-session",
+      "rootConversationId": "test-session",
+      "cwd": "/workspace/demo",
+      "hookEventName": "Stop",
+      "terminationReason": "STOP_HOOK_NORMAL",
+      "fullyIdle": true
+    },
+    "expected": {
+      "state": "idle",
+      "event": "Stop",
+      "say": "答完了"
+    }
+  },
+  {
     "name": "Antigravity 不接 Claude 通知",
     "client": "antigravity",
     "input": {

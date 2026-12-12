@@ -265,10 +265,16 @@ pub fn normalize(client: Client, input: &Value) -> Option<Event> {
     if !client.events().contains(&raw) {
         return None;
     }
+    let sid = session_id_for(client, input);
+    if sid.is_empty() {
+        return None;
+    }
     if client == Client::Antigravity {
-        let parent = text(input, "parentConversationId");
         let conv = text(input, "conversationId");
-        if !parent.is_empty() && parent != conv {
+        let self_id = if conv.is_empty() { sid.as_str() } else { conv };
+        let parent = text(input, "parentConversationId");
+        let root = text(input, "rootConversationId");
+        if (!parent.is_empty() && parent != self_id) || (!root.is_empty() && root != self_id) {
             return None;
         }
     }
@@ -329,10 +335,6 @@ pub fn normalize(client: Client, input: &Value) -> Option<Event> {
         "Interrupt" => (Kind::Interrupt, State::Idle, raw),
         _ => return None,
     };
-    let sid = session_id_for(client, input);
-    if sid.is_empty() {
-        return None;
-    }
     let message = match client {
         Client::Codex if raw == "PermissionRequest" => text(&input["tool_input"], "description"),
         Client::Antigravity if raw == "PreToolUse" && tool == "ask_question" => {

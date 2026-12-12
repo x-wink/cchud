@@ -126,16 +126,18 @@ function normalizeHook(input, client = "claude") {
     ? (str(input.hookEventName) || str(input.hook_event_name))
     : str(input.hook_event_name);
   if (!EVENTS[client].includes(raw)) return undefined;
-  if (client === "antigravity") {
-    const parent = str(input.parentConversationId);
-    const conv = str(input.conversationId);
-    if (parent && parent !== conv) return undefined;
-  }
   const rawSid = client === "antigravity"
     ? (str(input.conversationId) || str(input.session_id) || brainConversationId(input.artifactDirectoryPath) || brainConversationId(input.transcriptPath))
     : (str(input.session_id) || str(input.transcript_path).split(/[\\/]/).pop().replace(/\.jsonl$/, ""));
   const sid = rawSid.replace(/[^\w.-]/g, "");
   if (!sid) return undefined;
+  if (client === "antigravity") {
+    const conv = str(input.conversationId);
+    const selfId = conv || sid;
+    const parent = str(input.parentConversationId);
+    const root = str(input.rootConversationId);
+    if ((parent && parent !== selfId) || (root && root !== selfId)) return undefined;
+  }
   const tool = client === "antigravity"
     ? (str(input.toolCall?.name) || str(input.tool_name))
     : str(input.tool_name);

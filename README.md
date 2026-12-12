@@ -185,7 +185,7 @@ Antigravity 的 `hooks.json` 顶层是命名钩子集，`setup` 只维护其中�
 - `SessionStart`、`PreInvocation`、`Stop` 为扁平 handler 数组；`PreToolUse`、`PostToolUse` 带 `matcher: "*"` 分组包装。
 - Antigravity 同步执行钩子并用 protojson 解析 stdout：`--client antigravity` 对 `PreToolUse` 输出 `{"decision":"allow"}`（交回后续钩子与默认权限策略，不绕过授权门禁），其余事件输出 `{}`。
 - `PreInvocation` 首步（`invocationNum == 0`）记为 `UserPromptSubmit/think`，后续步记为 `PostToolBatch/think` 清理上一批被拒调用；`PreToolUse` 按工具分流到 `bash`（`run_command` / `manage_task`）、`read`（`read_file` / `grep_search` 等）、`web`（`search_web` / `read_url_content` / `browser_*`）、`edit`（`edit_file` / `write_file` 等），`ask_question` 进入黄色 `wait` 并展示首题文案。
-- `Stop` 在 `fullyIdle: false`（后台异步命令或子代理仍在运行、等待唤醒）时保持 `think` 不提前报答完；`USER_CANCELED` 与 `ERROR` 记为 `Interrupt/idle` 且静默；带 `parentConversationId` 的子代理事件直接忽略，不抢主会话状态。会话身份显示项目名与 `AGY #短id`。
+- `Stop` 在 `fullyIdle: false`（后台异步命令或子代理仍在运行、等待唤醒）时保持 `think` 不提前报答完；`USER_CANCELED` 与 `ERROR` 记为 `Interrupt/idle` 且静默；与当前会话不同的 `rootConversationId` / `parentConversationId` 子代理事件直接忽略，不抢主会话状态。会话身份显示项目名与 `AGY #短id`。
 - Antigravity 没有 `SessionEnd` 钩子，但打开会话期间持有 `<appDataDir>/presence/<conversationId>.lock` 排他锁；适配层从 `transcriptPath` 的 `brain` 祖先定位该锁写入 `live_lock`，会话关闭释放锁后桌宠即刻退场。
 
 Antigravity CLI（`agy`）同样支持挂载同款三行小兽状态栏（自动按当前所选模型组匹配 `gemini-*` 或 `3p-*` 的 **5h + 7d 双进度条**、融合 `pet-hook` 工具姿态与授权确认黄色告警、展示 `update_steps` 待办进度与花费）。在 `~/.gemini/antigravity-cli/settings.json` 中配置：

@@ -528,10 +528,10 @@ test("codex-hud.js 实现 Codex MCP 状态栏协议:亮白小兽、双窗口限�
   assert.match(textWorking[1], /ctx ▰▰▱▱▱▱ 32% 1M.*5h ▰▰▰▱▱▱ 45% ↻2h0m.*7d ▰▱▱▱▱▱ 18% ↻5d0h/);
   assert.match(textWorking[2], /gpt-6\.2-sol \(high\) \$0\.85  ·  oxforge #01a2632d/);
 
-  // id=4: waiting + priority(Fast) => 黄色 #facc15 等确认 !，尾行带亮黄闪电 ⚡
+  // id=4: waiting（等待后台终端）+ priority(Fast) => 仍属忙碌态，保持亮白 #f4f4f5 与钩子 edit 动作，尾行带亮黄闪电 ⚡
   const treeWaiting = JSON.parse(replies[3].result.contents[0].text);
-  assert.equal(treeWaiting.children[0].children[0].props.color, "#facc15");
-  assert.match(flattenText(treeWaiting.children[0]), /!.*等确认/);
+  assert.equal(treeWaiting.children[0].children[0].props.color, "#f4f4f5");
+  assert.match(flattenText(treeWaiting.children[0]), /I.*敲键盘/);
   assert.match(flattenText(treeWaiting.children[2]), /gpt-6\.2-sol \(high\) ⚡ \$0\.85/);
   assert.ok(treeWaiting.children[2].children.some((n) => n.props?.color === "#facc15" && n.children?.[0] === "⚡"));
 
@@ -543,4 +543,28 @@ test("codex-hud.js 实现 Codex MCP 状态栏协议:亮白小兽、双窗口限�
 
   // id=6: 反例 非法 URI 返回 -32602
   assert.equal(replies[5].error.code, -32602);
+
+  // 反例：无钩子时 Codex 的 waiting（等待后台终端）回落亮白 ? 思考中，不误判为黄色 wait
+  const { renderCodexTree } = require("../codex-hud");
+  const noHookWaiting = renderCodexTree(
+    {
+      ...makeSnapshot("waiting"),
+      thread: { ...makeSnapshot("waiting").thread, id: "no-hook-session" },
+    },
+    { ...cfg, stateDir },
+  );
+  assert.equal(noHookWaiting.children[0].children[0].props.color, "#f4f4f5");
+  assert.match(flattenText(noHookWaiting.children[0]), /\?.*思考中/);
+
+  // 正例：真实 PermissionRequest 钩子写入 wait 后，working / waiting 下亮黄色 #facc15 ! 等确认，ready 时立即回绿
+  writeState(
+    normalizeHook({ hook_event_name: "PermissionRequest", session_id: sid, tool_name: "Bash" }, "codex"),
+    { ...cfg, stateDir },
+  );
+  const hookWait = renderCodexTree(makeSnapshot("working"), { ...cfg, stateDir });
+  assert.equal(hookWait.children[0].children[0].props.color, "#facc15");
+  assert.match(flattenText(hookWait.children[0]), /!.*等确认/);
+  const hookWaitCleared = renderCodexTree(makeSnapshot("ready"), { ...cfg, stateDir });
+  assert.equal(hookWaitCleared.children[0].children[0].props.color, "#4ade80");
+  assert.match(flattenText(hookWaitCleared.children[0]), /zᶻ.*休息中/);
 });

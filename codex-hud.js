@@ -66,11 +66,11 @@ function resolveCodexPose(snapshot, cfg, nowMs = Date.now()) {
   const thread = (snapshot && snapshot.thread) || {};
   const sid = String(thread.id || "").replace(/[^\w.-]/g, "");
   const runState = String((thread.agent && thread.agent.state) || "");
-  if (runState === "waiting") return "wait";
   if (runState === "ready") return "idle";
   const hook = readHookRecord(cfg.stateDir, sid);
   const freshHook = hook && nowMs - hook.ts <= 600000;
-  if (runState === "working" || runState === "thinking" || runState === "starting") {
+  // Codex 的 waiting 表示等待后台终端命令完成，属忙碌子态；真实待确认由钩子写入的 wait 驱动。
+  if (runState === "working" || runState === "thinking" || runState === "starting" || runState === "waiting") {
     return freshHook && hook.state !== "idle" ? hook.state : "think";
   }
   return freshHook ? hook.state : "idle";
