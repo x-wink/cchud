@@ -54,6 +54,12 @@ jobs:
           bin=target/${{ matrix.target }}/release/pet-hook
           [[ "${{ runner.os }}" == "Windows" ]] && bin="$bin.exe"
           cp "$bin" "${{ matrix.asset }}"
+      - name: macOS 二进制 ad-hoc 签名
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          codesign --force --sign - "${{ matrix.asset }}"
+          codesign --verify --strict "${{ matrix.asset }}"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}

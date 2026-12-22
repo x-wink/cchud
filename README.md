@@ -188,7 +188,7 @@ Antigravity 的 `hooks.json` 顶层是命名钩子集，`setup` 只维护其中�
 - `Stop` 在 `fullyIdle: false`（后台异步命令或子代理仍在运行、等待唤醒）时保持 `think` 不提前报答完；`USER_CANCELED` 与 `ERROR` 记为 `Interrupt/idle` 且静默；与当前会话不同的 `rootConversationId` / `parentConversationId` 子代理事件直接忽略，不抢主会话状态。会话身份显示项目名与 `AGY #短id`。
 - Antigravity 没有 `SessionEnd` 钩子，但打开会话期间持有 `<appDataDir>/presence/<conversationId>.lock` 排他锁；适配层从 `transcriptPath` 的 `brain` 祖先定位该锁写入 `live_lock`，会话关闭释放锁后桌宠即刻退场。
 
-Antigravity CLI（`agy`）同样支持挂载同款三行小兽状态栏（自动按当前所选模型组匹配 `gemini-*` 或 `3p-*` 的 **5h + 7d 双进度条**、融合 `pet-hook` 工具姿态与授权确认黄色告警、展示 `update_steps` 待办进度与花费）。在 `~/.gemini/antigravity-cli/settings.json` 中配置：
+Antigravity CLI（`agy`）同样支持挂载同款三行小兽状态栏（自动按当前所选模型组匹配 `gemini-*` 或 `3p-*` 的 **5h + 7d 双进度条**、融合 `pet-hook` 工具姿态与授权/提问确认黄色告警、不把 Artifact 审阅提示 `reviewing` 误报为待确认、展示 `update_steps` 待办进度与花费）。在 `~/.gemini/antigravity-cli/settings.json` 中配置：
 
 ```json
 {
@@ -208,8 +208,8 @@ Antigravity CLI（`agy`）同样支持挂载同款三行小兽状态栏（自动
 ```json
 {
   "cchud-notify": {
-    "Stop": [{ "type": "command", "command": "node \"/path/to/cchud/notify.js\" --client antigravity", "timeout": 5 }],
-    "PreToolUse": [{ "matcher": "ask_question", "hooks": [{ "type": "command", "command": "node \"/path/to/cchud/notify.js\" --client antigravity", "timeout": 5 }] }]
+    "Stop": [{ "type": "command", "command": "node \"/path/to/cchud/notify.js\" --client antigravity", "timeout": 15 }],
+    "PreToolUse": [{ "matcher": "ask_question", "hooks": [{ "type": "command", "command": "node \"/path/to/cchud/notify.js\" --client antigravity", "timeout": 15 }] }]
   }
 }
 ```

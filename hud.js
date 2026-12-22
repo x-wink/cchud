@@ -31,80 +31,197 @@ process.stdin.on("end", () => {
   const R = "\x1b[0m",
     D = "\x1b[2m";
 
-  function readTodos(tp) {
+  const BUF_TASK_CREATE = Buffer.from("TaskCreate");
+  const BUF_TASK_UPDATE = Buffer.from("TaskUpdate");
+  const BUF_TODO_WRITE = Buffer.from("TodoWrite");
+  const BUF_UPDATE_STEPS = Buffer.from("update_steps");
+
+  // 从文件尾部按块读原始字节，只在换行边界切分，避免大 transcript 全量解码与内存峰值。
+  function forEachTailChunk(file, onChunk, chunkSize = 131072) {
+    let fd;
+    try {
+      fd = fs.openSync(file, "r");
+      let pos = fs.fstatSync(fd).size;
+      if (!pos) return;
+      let carry = Buffer.alloc(0);
+      while (pos > 0) {
+        const len = Math.min(chunkSize, pos);
+        pos -= len;
+        const buf = Buffer.allocUnsafe(len);
+        const n = fs.readSync(fd, buf, 0, len, pos);
+        if (n <= 0) break;
+        const slice = n === len ? buf : buf.subarray(0, n);
+        const combined = carry.length ? Buffer.concat([slice, carry]) : slice;
+        let start = 0;
+        if (pos > 0) {
+          const firstNl = combined.indexOf(10);
+          if (firstNl < 0) {
+            carry = combined;
+            continue;
+          }
+          carry = firstNl > 0 ? Buffer.from(combined.subarray(0, firstNl)) : Buffer.alloc(0);
+          start = firstNl + 1;
+        } else {
+          carry = Buffer.alloc(0);
+        }
+        if (start < combined.length && onChunk(combined, start) === true) return;
+      }
+    } catch (e) {
+    } finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd);
+        } catch (e) {}
+      }
+    }
+  }
+
+  function forEachChunkLineReverse(combined, start, onLine) {
+    let end = combined.length;
+    while (end > start) {
+      const nl = combined.lastIndexOf(10, end - 1);
+      const lineStart = nl >= start ? nl + 1 : start;
+      if (end > lineStart) {
+        const lineEnd = combined[end - 1] === 13 ? end - 1 : end;
+        if (lineEnd > lineStart && onLine(combined.subarray(lineStart, lineEnd)) === true) return true;
+      }
+      end = nl >= start ? nl : start;
+    }
+    return false;
+  }
+
+  function readTailLines(file, maxLines) {
+    const out = [];
+    forEachTailChunk(
+      file,
+      (combined, start) =>
+        forEachChunkLineReverse(combined, start, (lineBuf) => {
+          out.push(lineBuf.toString("utf8"));
+          return out.length >= maxLines;
+        }),
+      65536,
+    );
+    return out;
+  }
+
+  function parseSnapshotTodos(line, allowTodoWrite) {
+    let o;
+    try {
+      o = JSON.parse(line);
+    } catch (e) {
+      return null;
+    }
+    if (allowTodoWrite) {
+      const c = o.message && o.message.content;
+      if (Array.isArray(c)) {
+        const tw = c.find((x) => x && x.type === "tool_use" && x.name === "TodoWrite");
+        if (tw && tw.input && Array.isArray(tw.input.todos)) return tw.input.todos;
+      }
+    }
+    if (Array.isArray(o.tool_calls)) {
+      const us = [...o.tool_calls].reverse().find((x) => x && x.name === "update_steps");
+      if (us && us.args && us.args.steps != null) {
+        let steps = us.args.steps;
+        if (typeof steps === "string") {
+          try { steps = JSON.parse(steps); } catch (e) { steps = null; }
+        }
+        if (Array.isArray(steps)) {
+          return steps.map((st) => ({
+            status: st && (st.status === "done" || st.status === "skipped" || st.status === "completed") ? "completed" : "pending",
+          }));
+        }
+      }
+    }
+    return null;
+  }
+
+  function readSnapshotTodosTail(file, needles, allowTodoWrite) {
+    let found = null;
+    forEachTailChunk(file, (combined, start) => {
+      if (!needles.some((n) => combined.indexOf(n, start) >= 0)) return false;
+      return forEachChunkLineReverse(combined, start, (lineBuf) => {
+        if (!needles.some((n) => lineBuf.includes(n))) return false;
+        const todos = parseSnapshotTodos(lineBuf.toString("utf8"), allowTodoWrite);
+        if (todos) {
+          found = todos;
+          return true;
+        }
+        return false;
+      });
+    });
+    return found;
+  }
+
+  function readTodos(tp, agyOnly) {
     if (!tp) return null;
     try {
+      // Antigravity 只使用 update_steps 完整快照且子代理独立成目录，逆序分块找到最新一条即停。
+      if (agyOnly) return readSnapshotTodosTail(tp, [BUF_UPDATE_STEPS], false);
+
       // 从单个日志文件还原任务列表(统一返回 [{status}…])。兼容三套机制:
       //   1. Claude 新版 Task 系统:TaskCreate / TaskUpdate 事件流正序重放;
       //   2. Claude 老版 TodoWrite:单条 tool_use 携带完整 todos 快照;
       //   3. Antigravity update_steps:tool_calls 携带完整 steps 快照(JSON 字符串或数组)。
       const fromFile = (file) => {
-        let ls;
+        let buf;
         try {
-          ls = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+          buf = fs.readFileSync(file);
         } catch (e) {
           return null;
         }
-        const tasks = new Map();
-        let seq = 0,
-          batchStart = 1,
-          prevCreate = false;
-        for (const line of ls) {
-          if (line.indexOf("TaskCreate") < 0 && line.indexOf("TaskUpdate") < 0) continue;
-          let o;
-          try {
-            o = JSON.parse(line);
-          } catch (e) {
-            continue;
-          }
-          const c = o.message && o.message.content;
-          if (!Array.isArray(c)) continue;
-          for (const x of c) {
-            if (!x || x.type !== "tool_use") continue;
-            if (x.name === "TaskCreate") {
-              if (!prevCreate) batchStart = seq + 1;
-              tasks.set(String(++seq), "pending");
-              prevCreate = true;
-            } else if (x.name === "TaskUpdate" && x.input && x.input.taskId != null && x.input.status) {
-              const id = String(x.input.taskId);
-              if (tasks.has(id)) tasks.set(id, x.input.status);
-              prevCreate = false;
+        if (buf.includes(BUF_TASK_CREATE) || buf.includes(BUF_TASK_UPDATE)) {
+          const tasks = new Map();
+          let seq = 0,
+            batchStart = 1,
+            prevCreate = false,
+            pos = 0;
+          while (pos < buf.length) {
+            const nl = buf.indexOf(10, pos);
+            const rawEnd = nl < 0 ? buf.length : nl;
+            const lineEnd = rawEnd > pos && buf[rawEnd - 1] === 13 ? rawEnd - 1 : rawEnd;
+            const lineBuf = buf.subarray(pos, lineEnd);
+            pos = nl < 0 ? buf.length : nl + 1;
+            if (!lineBuf.length || (!lineBuf.includes(BUF_TASK_CREATE) && !lineBuf.includes(BUF_TASK_UPDATE))) {
+              continue;
             }
-          }
-        }
-        if (tasks.size)
-          return [...tasks.entries()]
-            .filter(([id]) => Number(id) >= batchStart)
-            .map(([, status]) => ({ status }));
-        for (let i = ls.length - 1; i >= 0; i--) {
-          if (ls[i].indexOf("TodoWrite") < 0 && ls[i].indexOf("update_steps") < 0) continue;
-          let o;
-          try {
-            o = JSON.parse(ls[i]);
-          } catch (e) {
-            continue;
-          }
-          const c = o.message && o.message.content;
-          if (Array.isArray(c)) {
-            const tw = c.find((x) => x && x.type === "tool_use" && x.name === "TodoWrite");
-            if (tw && tw.input && Array.isArray(tw.input.todos)) return tw.input.todos;
-          }
-          if (Array.isArray(o.tool_calls)) {
-            const us = [...o.tool_calls].reverse().find((x) => x && x.name === "update_steps");
-            if (us && us.args && us.args.steps != null) {
-              let steps = us.args.steps;
-              if (typeof steps === "string") {
-                try { steps = JSON.parse(steps); } catch (e) { steps = null; }
-              }
-              if (Array.isArray(steps)) {
-                return steps.map((st) => ({
-                  status: st && (st.status === "done" || st.status === "skipped" || st.status === "completed") ? "completed" : "pending",
-                }));
+            let o;
+            try {
+              o = JSON.parse(lineBuf.toString("utf8"));
+            } catch (e) {
+              continue;
+            }
+            const c = o.message && o.message.content;
+            if (!Array.isArray(c)) continue;
+            for (const x of c) {
+              if (!x || x.type !== "tool_use") continue;
+              if (x.name === "TaskCreate") {
+                if (!prevCreate) batchStart = seq + 1;
+                tasks.set(String(++seq), "pending");
+                prevCreate = true;
+              } else if (x.name === "TaskUpdate" && x.input && x.input.taskId != null && x.input.status) {
+                const id = String(x.input.taskId);
+                if (tasks.has(id)) tasks.set(id, x.input.status);
+                prevCreate = false;
               }
             }
           }
+          if (tasks.size)
+            return [...tasks.entries()]
+              .filter(([id]) => Number(id) >= batchStart)
+              .map(([, status]) => ({ status }));
         }
-        return null;
+        if (!buf.includes(BUF_TODO_WRITE) && !buf.includes(BUF_UPDATE_STEPS)) return null;
+        let found = null;
+        forEachChunkLineReverse(buf, 0, (lineBuf) => {
+          if (!lineBuf.includes(BUF_TODO_WRITE) && !lineBuf.includes(BUF_UPDATE_STEPS)) return false;
+          const todos = parseSnapshotTodos(lineBuf.toString("utf8"), true);
+          if (todos) {
+            found = todos;
+            return true;
+          }
+          return false;
+        });
+        return found;
       };
       const sub = tp.replace(/\.jsonl$/, "") + "/subagents";
       let active = null,
@@ -134,11 +251,10 @@ process.stdin.on("end", () => {
     if (fake) return fake === "busy" ? "think" : fake;
     if (!tp) return "idle";
     try {
-      const ls = fs.readFileSync(tp, "utf8").split("\n").filter(Boolean);
-      for (let i = ls.length - 1; i >= Math.max(0, ls.length - 40); i--) {
+      for (const line of readTailLines(tp, 40)) {
         let o;
         try {
-          o = JSON.parse(ls[i]);
+          o = JSON.parse(line);
         } catch (e) {
           continue;
         }
@@ -175,11 +291,10 @@ process.stdin.on("end", () => {
   function interruptedSince(tp, ts) {
     if (!tp) return false;
     try {
-      const ls = fs.readFileSync(tp, "utf8").split("\n").filter(Boolean);
-      for (let i = ls.length - 1; i >= Math.max(0, ls.length - 40); i--) {
+      for (const line of readTailLines(tp, 40)) {
         let o;
         try {
-          o = JSON.parse(ls[i]);
+          o = JSON.parse(line);
         } catch (e) {
           continue;
         }
@@ -217,8 +332,10 @@ process.stdin.on("end", () => {
 
   function resolveAgyState(tp, sid) {
     if (process.env.HUD_FAKE_STATE) return inferState(tp);
-    if (j.tool_confirmation_pending || j.agent_state === "reviewing") return "wait";
-    if (j.agent_state === "idle" || j.agent_state === "error") return "idle";
+    if (j.tool_confirmation_pending) return "wait";
+    // Antigravity 在本轮写过 Artifact 且已停稳时会上报 reviewing（ReviewAvailable），不阻断流程，按休息态处理；
+    // 真正的提问阻断（ask_question）仍处于 tool_use，由下方 freshHook 置 wait。
+    if (j.agent_state === "idle" || j.agent_state === "error" || j.agent_state === "reviewing") return "idle";
     const hook = readHookRecord(CFG.stateDir, sid);
     let mt = 0;
     try {
@@ -296,7 +413,7 @@ process.stdin.on("end", () => {
   const cost = typeof rawCost === "number" ? rawCost : undefined,
     dur = fmtD((j.cost || {}).total_duration_ms);
   const tp = j.transcript_path,
-    todos = readTodos(tp);
+    todos = readTodos(tp, isAgy);
 
   const sid = String(
     j.session_id || j.conversation_id || brainConversationId(tp) || (tp ? path.basename(tp, ".jsonl") : ""),

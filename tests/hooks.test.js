@@ -211,8 +211,10 @@ test("安装命令隔离三端配置,支持预览、备份、幂等与卸载", {
   assert.equal(Object.keys(x.hooks).length, 8);
   assert.equal(Object.keys(a["pet-hook"]).length, 5);
   assert.match(a["pet-hook"].SessionStart[0].command, /--client antigravity$/);
+  assert.equal(a["pet-hook"].SessionStart[0].timeout, 15);
   assert.equal(a["pet-hook"].PreToolUse[0].matcher, "*");
   assert.match(a["pet-hook"].PreToolUse[0].hooks[0].command, /--client antigravity$/);
+  assert.equal(a["pet-hook"].PreToolUse[0].hooks[0].timeout, 15);
   assert.equal(x.hooks.Notification, undefined);
   assert.equal(x.hooks.SessionEnd[0].hooks[0].async, false);
   assert.match(x.hooks.Stop[0].hooks[0].command, /--client codex$/);
@@ -409,11 +411,141 @@ test("hud.js 兼容 Antigravity statusLine:双配额组切换、实时姿态融�
   assert.match(lines2[1], /5h ▰▰▰▰▰▱ 80% ↻1h0m/);
   assert.match(lines2[1], /7d ▰▰▱▱▱▱ 40% ↻2d0h/);
 
-  // 反例: agent_state 为 idle 时即使钩子档仍残留 bash(如刚按 Esc/Ctrl+C)，状态栏也立即回绿休息 zᶻ
-  const raw3 = runHud({ ...basePayload, agent_state: "idle" });
-  assert.match(raw3, /\x1b\[38;2;74;222;128m/);
-  const lines3 = stripAnsi(raw3).trimEnd().split("\n");
-  assert.match(lines3[0], /zᶻ.*休息中/);
+  // 反例: agent_state 为 idle 或 reviewing（Artifact 审阅可用，不阻断流程）时，即使钩子档仍残留 bash，状态栏也立即回绿休息 zᶻ
+  for (const quietState of ["idle", "reviewing"]) {
+    const rawQuiet = runHud({ ...basePayload, agent_state: quietState });
+    assert.match(rawQuiet, /\x1b\[38;2;74;222;128m/, `agent_state=${quietState} 应回绿休息`);
+    const linesQuiet = stripAnsi(rawQuiet).trimEnd().split("\n");
+    assert.match(linesQuiet[0], /zᶻ.*休息中/, `agent_state=${quietState} 不应误报待确认`);
+  }
+
+  // 正例 3: ask_question 阻断仍处于 tool_use，由钩子写入 wait 变黄；随后会话进入 reviewing 时回绿
+  writeState(
+    normalizeHook(
+      {
+        hookEventName: "PreToolUse",
+        conversationId: sid,
+        transcriptPath: transcript,
+        toolCall: { id: "c-ask", name: "ask_question", args: { questions: [{ question: "确认发布？" }] } },
+      },
+      "antigravity",
+    ),
+    { ...cfg, stateDir },
+  );
+  const rawAsk = runHud({ ...basePayload, agent_state: "tool_use" });
+  assert.match(rawAsk, /\x1b\[38;2;250;204;21m/, "ask_question 在 tool_use 下应亮黄等确认");
+  assert.match(stripAnsi(rawAsk).trimEnd().split("\n")[0], /!.*等确认/);
+
+  const rawReviewAfterAsk = runHud({ ...basePayload, agent_state: "reviewing" });
+  assert.match(rawReviewAfterAsk, /\x1b\[38;2;74;222;128m/, "进入 reviewing 后应解除残留 wait 回绿");
+  assert.match(stripAnsi(rawReviewAfterAsk).trimEnd().split("\n")[0], /zᶻ.*休息中/);
+
+  // 边界正例: 若 reviewing 与 tool_confirmation_pending 同时为真，后者优先仍报黄色等确认
+  const rawReviewConfirm = runHud({ ...basePayload, agent_state: "reviewing", tool_confirmation_pending: true });
+  assert.match(rawReviewConfirm, /\x1b\[38;2;250;204;21m/);
+  assert.match(stripAnsi(rawReviewConfirm).trimEnd().split("\n")[0], /!.*等确认/);
+});
+
+test("hud.js 大 transcript 逆序分块读取:跨块 update_steps、伪命中跳过与 Claude 尾部推断", (t) => {
+  const dir = temporary(t);
+  const stateDir = path.join(dir, "states");
+  fs.mkdirSync(stateDir, { recursive: true });
+  const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+  const runHud = (payload) => {
+    const res = spawnSync(process.execPath, [path.resolve(__dirname, "../hud.js")], {
+      input: JSON.stringify(payload),
+      encoding: "utf8",
+      env: { ...process.env, CCHUD_STATE_DIR: stateDir },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return stripAnsi(res.stdout).trimEnd().split("\n");
+  };
+
+  // Antigravity 大文件(>300KB):早于两个 128KB 块的真实 update_steps + 跨块超长多字节行 + 末尾伪命中文本
+  const agyTranscript = path.join(dir, "agy-large.jsonl");
+  const bigPad = "中文填充".repeat(45000); // >540KB 单行，强制跨越多个 128KB 块与多字节边界
+  const agyLines = [
+    JSON.stringify({
+      step_index: 1,
+      tool_calls: [{
+        name: "update_steps",
+        args: {
+          steps: JSON.stringify([
+            { status: "done", title: "一" },
+            { status: "skipped", title: "二" },
+            { status: "in_progress", title: "三" },
+          ]),
+        },
+      }],
+    }),
+    JSON.stringify({ step_index: 2, text: bigPad }),
+    JSON.stringify({ step_index: 3, text: "普通日志里提到 update_steps 但不是 tool_calls" }),
+  ];
+  fs.writeFileSync(agyTranscript, agyLines.join("\r\n") + "\r\n");
+
+  const agyOut = runHud({
+    product: "antigravity",
+    conversation_id: "large-agy",
+    transcript_path: agyTranscript,
+    agent_state: "idle",
+    model: { display_name: "Gemini 4" },
+  });
+  assert.match(agyOut[2], /✓2\/3/, "应跨块跳过伪命中并命中早前的真实 update_steps");
+
+  // 反例: 大文件只有伪命中、没有真实 update_steps，应安全退化且无待办段
+  const agyNoSteps = path.join(dir, "agy-no-steps.jsonl");
+  fs.writeFileSync(
+    agyNoSteps,
+    [
+      JSON.stringify({ step_index: 1, text: bigPad }),
+      JSON.stringify({ step_index: 2, text: "只有文字 update_steps" }),
+    ].join("\n") + "\n",
+  );
+  const agyEmptyOut = runHud({
+    product: "antigravity",
+    conversation_id: "large-agy-empty",
+    transcript_path: agyNoSteps,
+    agent_state: "idle",
+    model: { display_name: "Gemini 4" },
+  });
+  assert.doesNotMatch(agyEmptyOut[2], /✓/);
+
+  // Claude 大文件:开头 TaskCreate/TaskUpdate + 中间跨块填充 + 末尾 Bash 工具调用与中断标记
+  const claudeTranscript = path.join(dir, "claude-large.jsonl");
+  const baseClaudeLines = [
+    JSON.stringify({
+      message: {
+        role: "assistant",
+        content: [
+          { type: "tool_use", name: "TaskCreate", input: { subject: "A" } },
+          { type: "tool_use", name: "TaskCreate", input: { subject: "B" } },
+          { type: "tool_use", name: "TaskUpdate", input: { taskId: "1", status: "completed" } },
+        ],
+      },
+    }),
+    JSON.stringify({ message: { role: "assistant", content: [{ type: "text", text: "填充".repeat(40000) }] } }),
+    JSON.stringify({ message: { role: "assistant", content: [{ type: "tool_use", name: "Bash", input: { command: "ls" } }] } }),
+  ];
+  fs.writeFileSync(claudeTranscript, baseClaudeLines.join("\n") + "\n");
+  const claudeOut = runHud({
+    session_id: "large-claude",
+    transcript_path: claudeTranscript,
+    model: { display_name: "Opus" },
+  });
+  assert.match(claudeOut[0], />_.*跑命令/, "无钩子大文件尾部状态推断应命中末尾 Bash");
+  assert.match(claudeOut[2], /✓1\/2/, "头部 TaskCreate/TaskUpdate 应完整重放");
+
+  // 追加用户中断标记后应通过尾部读取立即回绿休息
+  fs.appendFileSync(
+    claudeTranscript,
+    JSON.stringify({ timestamp: new Date().toISOString(), message: { role: "user", content: "[Request interrupted by user]" } }) + "\n",
+  );
+  const claudeInterrupted = runHud({
+    session_id: "large-claude",
+    transcript_path: claudeTranscript,
+    model: { display_name: "Opus" },
+  });
+  assert.match(claudeInterrupted[0], /zᶻ.*休息中/);
 });
 
 test("codex-hud.js 实现 Codex MCP 状态栏协议:亮白小兽、双窗口限额、钩子细分动作与状态压制", (t) => {

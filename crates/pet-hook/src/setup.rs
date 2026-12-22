@@ -109,7 +109,8 @@ fn is_ours(command: &str, ours: &str) -> bool {
 
 fn entry(ours: &str, client: Client, event: &str) -> Value {
     if client == Client::Antigravity {
-        let handler = json!({ "type": "command", "command": ours, "timeout": 5 });
+        // macOS 系统策略缓存未命中时 execve 核验可能阻塞超 5 秒，给足余量避免钩子被强杀。
+        let handler = json!({ "type": "command", "command": ours, "timeout": 15 });
         return if matches!(event, "PreToolUse" | "PostToolUse") {
             json!({ "matcher": "*", "hooks": [handler] })
         } else {
@@ -366,16 +367,23 @@ mod tests {
         // SessionStart / PreInvocation / Stop 是扁平 handler 数组;PreToolUse / PostToolUse 带 matcher 包装
         assert_eq!(value["pet-hook"]["SessionStart"][0]["command"], cmd);
         assert!(value["pet-hook"]["SessionStart"][0].get("async").is_none());
-        assert_eq!(value["pet-hook"]["PreInvocation"][0]["timeout"], 5);
+        assert_eq!(value["pet-hook"]["SessionStart"][0]["timeout"], 15);
+        assert_eq!(value["pet-hook"]["PreInvocation"][0]["timeout"], 15);
         assert_eq!(value["pet-hook"]["Stop"][0]["command"], cmd);
+        assert_eq!(value["pet-hook"]["Stop"][0]["timeout"], 15);
         assert_eq!(value["pet-hook"]["PreToolUse"][0]["matcher"], "*");
         assert_eq!(
             value["pet-hook"]["PreToolUse"][0]["hooks"][0]["command"],
             cmd
         );
+        assert_eq!(value["pet-hook"]["PreToolUse"][0]["hooks"][0]["timeout"], 15);
         assert_eq!(
             value["pet-hook"]["PostToolUse"][0]["hooks"][0]["command"],
             cmd
+        );
+        assert_eq!(
+            value["pet-hook"]["PostToolUse"][0]["hooks"][0]["timeout"],
+            15
         );
 
         assert!(
@@ -383,6 +391,14 @@ mod tests {
                 .unwrap()
                 .is_noop()
         );
+
+        // 旧版 timeout=5 的注册在重新 setup 时应自动升级为 timeout=15
+        value["pet-hook"]["PreInvocation"][0]["timeout"] = 5.into();
+        value["pet-hook"]["PreToolUse"][0]["hooks"][0]["timeout"] = 5.into();
+        let upgraded = apply_for(&mut value, &cmd, false, Client::Antigravity).unwrap();
+        assert_eq!(upgraded.replaced, ["PreInvocation", "PreToolUse"]);
+        assert_eq!(value["pet-hook"]["PreInvocation"][0]["timeout"], 15);
+        assert_eq!(value["pet-hook"]["PreToolUse"][0]["hooks"][0]["timeout"], 15);
 
         // 被禁用的 pet-hook 重新安装时恢复启用
         value["pet-hook"]["enabled"] = false.into();
